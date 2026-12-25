@@ -379,19 +379,24 @@ def create_bot(token: str) -> telebot.TeleBot:
             data = state["data"]
             state["flow"] = "rate_confirm"
             set_state(chat_id, state)
-            lines = ["💱 Чистая математика курсов:"]
+            lines = []
             if data.get("cross_currency"):
                 intermediate = data["cross_currency"]
                 leg1, leg2, cross = data["cross_legs"]
-                lines = [
+                lines += [
                     f"💱 Чистая математика через {intermediate}:",
-                    f"1️⃣ 1 RUB = {leg1:.4f} {intermediate}",
-                    f"2️⃣ 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
-                    f"➡️ Кросс-курс: 1 RUB = {cross:.4f} {data['abroad_currency']}",
+                    f"1️⃣ Меняем: 1 RUB = {leg1:.4f} {intermediate}",
+                    f"2️⃣ Далее: 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
+                    f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB",
+                    f"(столько рублей стоит одна {data['abroad_currency']}; "
+                    f"1 RUB ≈ {data['live_reverse']:.4f} {data['abroad_currency']})\nПодходит?",
                 ]
             else:
-                lines.append(f"1 RUB = {data['live_reverse']:.4f} {data['abroad_currency']}")
-            lines.append(f"Хранится: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\nПодходит?")
+                lines = [
+                    "💱 Чистая математика курсов:",
+                    f"1 RUB = {data['live_reverse']:.4f} {data['abroad_currency']}",
+                    f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\nПодходит?",
+                ]
             bot.send_message(
                 chat_id,
                 "\n".join(lines),
