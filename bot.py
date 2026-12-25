@@ -619,10 +619,30 @@ def create_bot(token: str) -> telebot.TeleBot:
     register_callback("expense_", pending_expense_callback)
 
     def resolve_live_rate(trip):
-        """Реальный курс (source = валюта места) | (сохранённый курс + пометка)."""
+        """Курс для расчёта трат: как реально менял пользователь.
+        Ручной тестовый курс > кросс-курс (если указана промежуточная) > прямой с API
+        > сохранённый (при сбоях). Пометка объясняет, чем посчитано."""
         manual = trip[8]
         if manual:  # режим тестирования: руками заданный курс
             return manual, " (тестируем с ручным курсом)"
+        cross = trip[11]
+        if cross:  # кросс-маршрут: обе пары одним запросом, чистая математика
+            result = current_api.get_current_rate(
+                source=trip[2], currencies=[cross, trip[4]]
+            )
+            if isinstance(result, str):
+                return trip[5], f" (по сохранённому курсу {trip[5]:.4f} — {result.strip('[!]')})"
+            leg1 = result.get(cross)
+            leg2 = result.get(trip[4])
+            if leg1 and leg2 and leg1 > 0 and leg2 > 0:
+                leg2 = float(leg2)
+                rate = 1 / leg2
+                note = (
+                    f" (кросс-курс через {cross}: 1 RUB = {float(leg1):.4f} {cross}, "
+                    f"1 {cross} = {leg2 / float(leg1):.4f} {trip[4]})"
+                )
+                return rate, note
+            return trip[5], f" (по сохранённому курсу {trip[5]:.4f} — пары кросса не отдались)"
         live = current_api.get_current_rate(source=trip[4], currencies=[trip[2]])
         if isinstance(live, str):
             return trip[5], f" (по сохранённому курсу {trip[5]:.4f} — {live.strip('[!]')})"
