@@ -563,6 +563,8 @@ def create_bot(token: str) -> telebot.TeleBot:
         fetch_cross(chat_id, state["data"], intermediate)
         bot.answer_callback_query(callback.id)
 
+    bot.callback_query_handler(func=lambda call: call.data.startswith("crosscur_"))(handle_cross_currency)
+
     # --- Кнопки подтверждения курса и расхода ---------------------------------
 
     def handle_rate_confirm(callback) -> None:
