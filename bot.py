@@ -48,6 +48,22 @@ RATE_YES.row(
     types.InlineKeyboardButton("✍️ Ввести вручную", callback_data="rate_manual"),
 )
 
+HOW_EXCHANGE = types.InlineKeyboardMarkup()
+HOW_EXCHANGE.row(
+    types.InlineKeyboardButton("💱 Прямой курс RUB", callback_data="rate_direct"),
+    types.InlineKeyboardButton("🔀 Кросс-курс", callback_data="rate_cross"),
+)
+
+CROSS_SUGGEST = types.InlineKeyboardMarkup()
+CROSS_SUGGEST.row(
+    types.InlineKeyboardButton("🇺🇸 USD", callback_data="crosscur_USD"),
+    types.InlineKeyboardButton("🇪🇺 EUR", callback_data="crosscur_EUR"),
+)
+CROSS_SUGGEST.row(
+    types.InlineKeyboardButton("🇬🇧 GBP", callback_data="crosscur_GBP"),
+    types.InlineKeyboardButton("🇨🇳 CNY", callback_data="crosscur_CNY"),
+)
+
 
 def help_text() -> str:
     return (
@@ -114,7 +130,7 @@ def create_bot(token: str) -> telebot.TeleBot:
 
     @bot.callback_query_handler(
         func=lambda callback: not callback.data.startswith(
-            ("rate_", "expense_", "switch_", "expcat_", "chart", "pie")
+            ("rate_", "expense_", "switch_", "expcat_", "crosscur_", "country_", "currency_", "chart", "pie")
         )
     )
     def handle_callback(callback) -> None:
@@ -217,7 +233,95 @@ def create_bot(token: str) -> telebot.TeleBot:
             )
         bot.send_message(chat_id, "\n".join(lines))
 
+    # --- Выбор страны и валюты без ручного ввода кодов ---------------------------
+
+    def start_exchange_pick(chat_id: int, data: dict, country_name: str, currencies: list[str]) -> None:
+        """Страна известна: если валют несколько — выбор, если одна — сразу способ обмена."""
+        data["abroad_country"] = country_name
+        data["currency_options"] = currencies
+        if len(currencies) == 1:
+            proceed_exchange_pick(chat_id, data, currencies[0])
+            return
+        currency_keyboard = types.InlineKeyboardMarkup()
+        for code in currencies:
+            currency_keyboard.row(
+                types.InlineKeyboardButton(
+                    f"{code} — как в обменниках", callback_data=f"currency_{code}"
+                )
+            )
+        bot.send_message(
+            chat_id,
+            f"⚖️ В {country_name} официально ходят несколько валют — какую берём?",
+            reply_markup=currency_keyboard,
+        )
+
+    def proceed_exchange_pick(chat_id: int, data: dict, currency_code: str) -> None:
+        """Валюта выбрана: спрашиваем способ обмена (прямой или кросс-курс)."""
+        data["abroad_currency"] = currency_code
+        data.pop("currency_options", None)
+        state = dialogs.get(chat_id, {"flow": "exchange_pick", "data": data, "pinned_code": currency_code})
+        state["flow"], state["data"], state["pinned_code"] = "exchange_pick", data, currency_code
+        set_state(chat_id, state)
+        bot.send_message(
+            chat_id,
+            f"Валюта: {currency_code}. Как будешь менять?",
+            reply_markup=HOW_EXCHANGE,
+        )
+
+    def handle_country_suggestion(callback) -> None:
+        """Кнопка-подсказка похожей страны."""
+        chat_id = callback.message.chat.id
+        state = dialogs.get(chat_id, {})
+        if state.get("flow") != "abroad_country":
+            bot.answer_callback_query(callback.id, "Устарело")
+            return
+        country_name = callback.data.split("country_")[1]
+        data = state["data"]
+        data["abroad_country"] = country_name
+        start_exchange_pick(chat_id, data, country_name, current_api.currency_for_country(country_name))
+        bot.answer_callback_query(callback.id)
+
+    def handle_currency_option(callback) -> None:
+        """Выбор из двух официальных валют страны."""
+        chat_id = callback.message.chat.id
+        state = dialogs.get(chat_id, {})
+        if state.get("flow") != "exchange_pick" or "currency_options" not in state["data"]:
+            bot.answer_callback_query(callback.id, "Устарело")
+            return
+        code = callback.data.split("currency_")[1]
+        proceed_exchange_pick(chat_id, state["data"], code)
+        bot.answer_callback_query(callback.id, f"Берём {code}")
+
+    bot.callback_query_handler(func=lambda call: call.data.startswith("country_"))(handle_country_suggestion)
+    bot.callback_query_handler(func=lambda call: call.data.startswith("currency_"))(handle_currency_option)
+
     # --- Диалоги ---------------------------------------------------------------
+
+    def start_rate_fetch(chat_id: int, data: dict, currency_code: str) -> None:
+        """Единая точка: запрос курса RUB -> код валюты; успех -> rate_confirm."""
+        data["abroad_currency"] = currency_code
+        rate_result = current_api.get_current_rate(
+            source=data["home_currency"], currencies=[currency_code]
+        )
+        if isinstance(rate_result, str):
+            set_state(chat_id, {"flow": "abroad_code", "data": data})
+            bot.send_message(chat_id, rate_result)
+            return
+        rate = rate_result.get(currency_code)
+        if not rate or not isinstance(rate, (int, float)) or rate <= 0:
+            set_state(chat_id, {"flow": "abroad_code", "data": data})
+            bot.send_message(
+                chat_id,
+                f"Курс RUB → {currency_code} недоступен.\n"
+                "Проверь код (3 латинские буквы, например MAD) или напиши курс руками позже.",
+            )
+            return
+        # /live даёт «сколько валюты места за 1 RUB» (RUBCNY=0.0818);
+        # в проекте курс хранится «сколько RUB за 1 валюты места»
+        data["rate"] = 1 / float(rate)
+        data["live_reverse"] = float(rate)
+        set_state(chat_id, {"flow": "rate_fetched", "data": data})
+        bot.send_message(chat_id, f"💱 Смотрю курс RUB → {currency_code}...")
 
     @bot.message_handler(content_types=["text"])
     def handle_text(message) -> None:
@@ -225,57 +329,72 @@ def create_bot(token: str) -> telebot.TeleBot:
         state = get_state(message)
 
         if state.get("flow") == "home_country":
-            currency = current_api.currency_for_country(message.text)
-            if currency is None:
-                bot.send_message(
-                    chat_id,
-                    f"Валюта для «{message.text}» не в списке популярных стран.\n"
-                    "Попробуй: Россия, Турция, Китай, Италия, ОАЭ, Таиланд...",
-                )
-                return
-            state["data"]["home_country"], state["data"]["home_currency"] = message.text, currency
+            # Базовая валюта всегда RUB (рублевый кошелёк);
+            # страна выезда — для подписи путешествия
+            state["data"]["home_country"] = message.text.strip()
+            state["data"]["home_currency"] = "RUB"
             state["flow"] = "abroad_country"
-            set_state(chat_id, state)
-            bot.send_message(chat_id, f"Валюта: {currency}. А в какую страну летишь?")
-
-        elif state.get("flow") == "abroad_country":
-            currency = current_api.currency_for_country(message.text)
-            if currency is None:
-                bot.send_message(
-                    chat_id,
-                    f"Валюта для «{message.text}» не в списке. Попробуй другую страну.",
-                )
-                return
-            data = state["data"]
-            data["abroad_country"], data["abroad_currency"] = message.text, currency
-            rate_result = current_api.get_current_rate(
-                source=data["home_currency"], currencies=[data["abroad_currency"]]
-            )
-            if isinstance(rate_result, str):
-                set_state(chat_id, None)
-                bot.send_message(chat_id, rate_result)
-                return
-            rate = rate_result.get(data["abroad_currency"])
-            # /live отдаёт «сколько валюты места за 1 домашней» (RUBCNY=0.0818);
-            # внутри проекта храним «сколько домашней за 1 валюты места» (12.23 RUB за CNY)
-            if not rate or not isinstance(rate, (int, float)) or rate <= 0:
-                bot.send_message(
-                    chat_id,
-                    f"Курс {data['home_currency']} → {currency} недоступен, введи его сам "
-                    f"(сколько {data['home_currency']} дают за 1 {currency}, как у обменника):",
-                )
-                state["flow"] = "manual_rate"
-                set_state(chat_id, state)
-                return
-            real_rate = 1 / float(rate)
-            data["rate"] = real_rate
-            state["flow"] = "rate_confirm"
             set_state(chat_id, state)
             bot.send_message(
                 chat_id,
-                f"💱 Актуальный курс: 1 {data['abroad_currency']} = {real_rate:.4f} {data['home_currency']}\n"
-                f"(1 {data['home_currency']} ≈ {float(rate):.4f} {data['abroad_currency']})\n"
-                "Подходит?",
+                f"Базовая валюта: RUB (рублёвый кошелёк, {message.text.strip()}).\n"
+                "🌍 В какую страну летишь?"
+            )
+
+        elif state.get("flow") == "abroad_country":
+            data = state["data"]
+            data["abroad_country"] = message.text.strip()
+            options = current_api.currency_for_country(message.text)
+            if not options:
+                # Не просим коды валют: подсказываем похожие страны кнопками
+                suggestions = current_api.suggest_countries(message.text)
+                keyboard = types.InlineKeyboardMarkup()
+                for name in suggestions:
+                    keyboard.row(types.InlineKeyboardButton(name.title(), callback_data=f"country_{name}"))
+                if suggestions:
+                    bot.send_message(
+                        chat_id,
+                        f"Такой страны нет в списке. Может, ты имеешь в виду:",
+                        reply_markup=keyboard,
+                    )
+                else:
+                    bot.send_message(
+                        chat_id,
+                        "Страну не узнал. Напиши ещё раз (например: Марокко, Турция, Китай)",
+                    )
+                return
+            start_exchange_pick(chat_id, data, message.text.strip(), options)
+
+        elif state.get("flow") == "cross_inter":
+            code = message.text.strip().upper()
+            if not (code.isalpha() and len(code) == 3):
+                bot.send_message(
+                    chat_id,
+                    "Промежуточная валюта — 3 латинские буквы: USD, EUR, GBP, CNY...",
+                )
+                return
+            fetch_cross(chat_id, state["data"], code)
+
+        elif state.get("flow") == "rate_fetched":
+            data = state["data"]
+            state["flow"] = "rate_confirm"
+            set_state(chat_id, state)
+            lines = ["💱 Чистая математика курсов:"]
+            if data.get("cross_currency"):
+                intermediate = data["cross_currency"]
+                leg1, leg2, cross = data["cross_legs"]
+                lines = [
+                    f"💱 Чистая математика через {intermediate}:",
+                    f"1️⃣ 1 RUB = {leg1:.4f} {intermediate}",
+                    f"2️⃣ 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
+                    f"➡️ Кросс-курс: 1 RUB = {cross:.4f} {data['abroad_currency']}",
+                ]
+            else:
+                lines.append(f"1 RUB = {data['live_reverse']:.4f} {data['abroad_currency']}")
+            lines.append(f"Хранится: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\nПодходит?")
+            bot.send_message(
+                chat_id,
+                "\n".join(lines),
                 reply_markup=RATE_YES,
             )
 
@@ -353,14 +472,16 @@ def create_bot(token: str) -> telebot.TeleBot:
                 rate=data["rate"],
                 start_amount_home=amount,
                 days=data["days"],
+                cross_currency=data.get("cross_currency"),
             )
             set_state(chat_id, None)
             trip = database.active_trip(chat_id)
             daily = trip[7] / max(1, trip[9])
+            cross_note = f" (кросс-курс через {trip[11]})" if trip[11] else ""
             bot.send_message(
                 chat_id,
                 f"🧳 Путешествие №{trip_id} создано!\n\n"
-                f"{trip[1]} → {trip[3]} · на {trip[9]} дн.\n"
+                f"{trip[1]} → {trip[3]} · на {trip[9]} дн.{cross_note}\n"
                 f"Курс: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}\n"
                 f"Стартовый баланс: {trip[6]:.2f} {trip[2]} = {trip[7]:.2f} {trip[4]}\n"
                 f"📅 Дневной лимит: ≈ {daily:.2f} {trip[4]} в день\n\n"
@@ -370,6 +491,72 @@ def create_bot(token: str) -> telebot.TeleBot:
 
         else:
             parse_number(message)
+
+    # --- Выбор способа обмена: прямой или кросс-курс ---------------------------
+
+    def handle_exchange_choice(callback) -> None:
+        chat_id = callback.message.chat.id
+        state = dialogs.get(chat_id, {})
+        if state.get("flow") != "exchange_pick":
+            bot.answer_callback_query(callback.id, "Устарело — начни заново")
+            return
+        data = state["data"]
+        code = state.get("pinned_code") or data.get("abroad_currency", "")
+        if callback.data == "rate_direct":
+            start_rate_fetch(chat_id, data, code)
+        else:  # rate_cross
+            data["abroad_currency"] = code
+            set_state(chat_id, {"flow": "cross_inter", "data": data})
+            bot.send_message(
+                chat_id,
+                f"🔀 Кросс-курс: через какую валюту меняешь RUB → {code}?\n"
+                "(обычно USD или EUR — как в обменнике)",
+                reply_markup=CROSS_SUGGEST,
+            )
+        bot.answer_callback_query(callback.id)
+
+    def fetch_cross(chat_id: int, data: dict, intermediate: str) -> None:
+        """Кросс-курс чистой математикой: обе официальные пары одним запросом."""
+        if intermediate == data.get("abroad_currency"):
+            bot.send_message(
+                chat_id,
+                f"промежуточная == конечная ({intermediate}) — тогда это прямой курс: "
+                "выбери 💱 в предыдущем меню",
+            )
+            return
+        data["cross_currency"] = intermediate
+        result = current_api.get_current_rate(
+            source=data["home_currency"], currencies=[intermediate, data["abroad_currency"]]
+        )
+        if isinstance(result, str):
+            set_state(chat_id, {"flow": "cross_inter", "data": data})
+            bot.send_message(chat_id, result)
+            return
+        leg1 = result.get(intermediate)   # сколько промежуточной за 1 RUB
+        leg2 = result.get(data["abroad_currency"])  # сколько конечной за 1 RUB
+        if not leg1 or not leg2 or leg1 <= 0 or leg2 <= 0:
+            bot.send_message(
+                chat_id,
+                f"Не вышло: пары RUB→{intermediate} или RUB→{data['abroad_currency']} нет в ответе.",
+            )
+            return
+        leg1, leg2 = float(leg1), float(leg2)
+        cross = leg2 / leg1          # сколько конечной за 1 промежуточной
+        data["rate"] = 1 / leg2      # сколько RUB за 1 конечной
+        data["live_reverse"] = leg2
+        data["cross_legs"] = (leg1, cross, leg2)
+        set_state(chat_id, {"flow": "rate_fetched", "data": data})
+        bot.send_message(chat_id, "🔀 Считаю кросс-курс чистой математикой...")
+
+    def handle_cross_currency(callback) -> None:
+        chat_id = callback.message.chat.id
+        state = dialogs.get(chat_id, {})
+        if state.get("flow") != "cross_inter":
+            bot.answer_callback_query(callback.id, "Устарело — начни заново")
+            return
+        intermediate = callback.data.split("crosscur_")[1]
+        fetch_cross(chat_id, state["data"], intermediate)
+        bot.answer_callback_query(callback.id)
 
     # --- Кнопки подтверждения курса и расхода ---------------------------------
 

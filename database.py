@@ -36,6 +36,7 @@ def _connect() -> sqlite3.Connection:
         "ALTER TABLE trips ADD COLUMN manual_rate REAL",
         "ALTER TABLE trips ADD COLUMN days INTEGER",
         "ALTER TABLE trips ADD COLUMN created_at TEXT",
+        "ALTER TABLE trips ADD COLUMN cross_currency TEXT",
         "ALTER TABLE expenses ADD COLUMN category TEXT",
         "ALTER TABLE expenses ADD COLUMN rate REAL",
     ):
@@ -59,7 +60,7 @@ def _connect() -> sqlite3.Connection:
 
 def add_trip(user_id: int, home_country: str, home_currency: str,
              abroad_country: str, abroad_currency: str, rate: float,
-             start_amount_home: float, days: int) -> int:
+             start_amount_home: float, days: int, cross_currency: str | None = None) -> int:
     """Создаёт путешествие (сделав его активным) и возвращает id."""
     connection = _connect()
     try:
@@ -70,14 +71,16 @@ def add_trip(user_id: int, home_country: str, home_currency: str,
             """
             INSERT INTO trips (user_id, home_country, home_currency,
                                abroad_country, abroad_currency, rate,
-                               balance_home, balance_abroad, is_active, days, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                               balance_home, balance_abroad, is_active, days, created_at,
+                               cross_currency)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
             """,
             (
                 user_id, home_country, home_currency,
                 abroad_country, abroad_currency, rate,
                 start_amount_home, start_amount_home / rate,
                 days, datetime.now().isoformat(timespec="seconds"),
+                cross_currency,
             ),
         )
         connection.commit()
@@ -93,7 +96,7 @@ def trips_of(user_id: int):
         return connection.execute(
             "SELECT id, home_country, home_currency, abroad_country, "
             "abroad_currency, rate, balance_home, balance_abroad, is_active, "
-            "days, created_at, manual_rate "
+            "days, created_at, manual_rate, cross_currency "
             "FROM trips WHERE user_id = ? ORDER BY id DESC",
             (user_id,),
         ).fetchall()
@@ -104,14 +107,15 @@ def trips_of(user_id: int):
 def active_trip(user_id: int):
     """Активное путешествие или None. Индексы:
     0 id, 1 home_country, 2 home_currency, 3 abroad_country, 4 abroad_currency,
-    5 rate, 6 balance_home, 7 balance_abroad, 8 manual_rate, 9 days, 10 created_at
+    5 rate, 6 balance_home, 7 balance_abroad, 8 manual_rate, 9 days, 10 created_at,
+    11 cross_currency
     """
     connection = _connect()
     try:
         return connection.execute(
             "SELECT id, home_country, home_currency, abroad_country, "
             "abroad_currency, rate, balance_home, balance_abroad, manual_rate, "
-            "days, created_at "
+            "days, created_at, cross_currency "
             "FROM trips WHERE user_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
             (user_id,),
         ).fetchone()
