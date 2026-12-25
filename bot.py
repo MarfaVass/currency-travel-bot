@@ -44,14 +44,14 @@ MENU_MARKUP.row(telebot.types.InlineKeyboardButton("ℹ️ Что ты умее�
 
 RATE_YES = types.InlineKeyboardMarkup()
 RATE_YES.row(
-    types.InlineKeyboardButton("✅ Курс подходит", callback_data="rate_ok"),
-    types.InlineKeyboardButton("✍️ Ввести вручную", callback_data="rate_manual"),
+    types.InlineKeyboardButton("✅ Меняю по официальному", callback_data="rate_ok"),
+    types.InlineKeyboardButton("💱 Введу обменный", callback_data="rate_manual"),
 )
 
 HOW_EXCHANGE = types.InlineKeyboardMarkup()
 HOW_EXCHANGE.row(
-    types.InlineKeyboardButton("💱 Прямой курс RUB", callback_data="rate_direct"),
-    types.InlineKeyboardButton("🔀 Кросс-курс", callback_data="rate_cross"),
+    types.InlineKeyboardButton("💸 Оценочно: по официальному", callback_data="rate_direct"),
+    types.InlineKeyboardButton("💱 Обменял: свой курс", callback_data="rate_cross"),
 )
 
 CROSS_SUGGEST = types.InlineKeyboardMarkup()
@@ -72,7 +72,8 @@ def help_text() -> str:
         "2️⃣ Бот посчитает дневной лимит и покажет баланс в двух валютах\n"
         "3️⃣ пиши в чат любые числа — это траты; выбери категорию\n"
         "4️⃣ 📊 диаграмма трат и 📉 динамика курса — в меню\n"
-        "💱 «Курс» — тестовый курс обменника, «авто» возвращает официальный\n\n"
+        "💱 «Курс» — фактический курс твоего обменника (расчёты фактические);\n"
+        "   «авто» возвращает официальному API — расчёты оценочные\n\n"
         "Команды-дублёры: /newtrip /trips /balance /history /setrate /chart /pie"
     )
 
@@ -170,10 +171,17 @@ def create_bot(token: str) -> telebot.TeleBot:
             bot.send_message(chat_id, "Нет активного путешествия — сначала создай 🧳")
             return
         set_state(chat_id, {"flow": "setrate", "data": {}})
+        current_note = (
+            "сейчас ОФИЦИАЛЬНЫЙ (расходы по живому API)"
+            if trip[8] is None
+            else f"твой ОБМЕННЫЙ (расходы по обменнику)"
+        )
         bot.send_message(
             chat_id,
-            f"Сейчас курс: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}.\n"
-            "Введи новый курс (сколько домашних дают за 1 валюты места — например, у обменника):",
+            f"💰 Активный курс — {current_note}: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}.\n\n"
+            "💱 Введи свой ОБМЕННЫЙ курс (сколько рублей за 1 "
+            f"{trip[4]} дают в твоём обменнике — обычно больше официального).\n"
+            "«Авто» — вернуться к официальному курсу.",
         )
 
     @bot.message_handler(commands=["setrate"])
@@ -264,7 +272,9 @@ def create_bot(token: str) -> telebot.TeleBot:
         set_state(chat_id, state)
         bot.send_message(
             chat_id,
-            f"Валюта: {currency_code}. Как будешь менять?",
+            f"Валюта: {currency_code}. Как ведём расходы — "
+            "ОЦЕНОЧНО по официальному курсу (я найду его через API), "
+            "или ФАКТИЧЕСКИ по курсу твоего обменника?",
             reply_markup=HOW_EXCHANGE,
         )
 
@@ -298,25 +308,28 @@ def create_bot(token: str) -> telebot.TeleBot:
     # --- Диалоги ---------------------------------------------------------------
 
     def show_rate_confirm(chat_id: int, data: dict) -> None:
-        """Показывает найденный курс (прямой или кросс) и кнопки «Подходит?»."""
+        """Показывает ОФИЦИАЛЬНЫЙ курс — он информационный; просит выбрать,
+        как ведём расходы: оценочно по официальному или фактически по обменному."""
         lines = []
         if data.get("cross_currency"):
             intermediate = data["cross_currency"]
             leg1, leg2, cross = data["cross_legs"]
             lines += [
-                f"💱 Чистая математика через {intermediate}:",
-                f"1️⃣ Меняем: 1 RUB = {leg1:.4f} {intermediate}",
-                f"2️⃣ Далее: 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
-                f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB",
-                f"(столько рублей стоит одна {data['abroad_currency']}; "
-                f"1 RUB ≈ {data['live_reverse']:.4f} {data['abroad_currency']})\nПодходит?",
+                f"🏦 ОФИЦИАЛЬНЫЙ КУРС (exchangerate.host, через {intermediate}):",
+                f"1️⃣ 1 RUB = {leg1:.4f} {intermediate}",
+                f"2️⃣ 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
+                f"💵 Информационно: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\n",
             ]
         else:
             lines = [
-                "💱 Чистая математика курсов:",
+                "🏦 ОФИЦИАЛЬНЫЙ КУРС (exchangerate.host):",
                 f"1 RUB = {data['live_reverse']:.4f} {data['abroad_currency']}",
-                f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\nПодходит?",
+                f"💵 Информационно: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\n",
             ]
+        lines.append(
+            "В обменниках реально дают обычно хуже официального.\n"
+            "Как ведём расходы: оценочно по официальному — или ты уже обменял и скажешь фактический?"
+        )
         set_state(chat_id, {"flow": "rate_confirm", "data": data})
         bot.send_message(chat_id, "\n".join(lines), reply_markup=RATE_YES)
 
@@ -427,12 +440,12 @@ def create_bot(token: str) -> telebot.TeleBot:
 
         elif state.get("flow") in ("manual_rate", "setrate"):
             word = message.text.strip().lower()
-            if state["flow"] == "setrate" and word in ("авто", "auto", "realtime", "реальный"):
+            if state["flow"] == "setrate" and word in ("авто", "auto", "official", "официальный"):
                 trip = database.active_trip(chat_id)
                 database.update_rate(chat_id, trip[5], manual=False)
                 bot.send_message(
                     chat_id,
-                    "💱 Снова реальный курс: расходы считаются по живому ответу exchangerate.host",
+                    "🏦 Снова официальное: расходы считаются по живому ответу exchangerate.host",
                     reply_markup=MENU_MARKUP,
                 )
                 set_state(chat_id, None)
@@ -441,7 +454,7 @@ def create_bot(token: str) -> telebot.TeleBot:
                 manual_rate = float(message.text.strip().replace(",", "."))
                 assert manual_rate > 0
             except (ValueError, AssertionError):
-                bot.send_message(chat_id, "Нужно положительное число (например, 104) или слово «авто»")
+                bot.send_message(chat_id, "Нужно положительное число (например, 110.5) или слово «авто»")
                 return
             if state["flow"] == "setrate":
                 database.update_rate(chat_id, manual_rate, manual=True)
@@ -449,20 +462,24 @@ def create_bot(token: str) -> telebot.TeleBot:
                 set_state(chat_id, None)
                 bot.send_message(
                     chat_id,
-                    f"💱 Тестовый курс принят: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}.\n"
-                    "Расходы сейчас считаются по нему. Вернуть реальный — напиши «авто» в «Изменить курс».",
+                    f"💱 ОБМЕННЫЙ КУРС принят: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}.\n"
+                    "Расходы считаются по твоему обменнику.\n"
+                    "Вернуть официальный — 💱 Курс → напиши «авто».",
                     reply_markup=MENU_MARKUP,
                 )
                 return
             state["data"]["rate"] = manual_rate
-            state["flow"] = "rate_confirm"
+            state["data"]["rate_source_note"] = (
+                f" (по твоему ОБМЕННОМУ курсу 1 {data['abroad_currency']} = {manual_rate:.4f} RUB)"
+            )
+            state["flow"] = "trip_days"
             set_state(chat_id, state)
             data = state["data"]
             bot.send_message(
                 chat_id,
-                f"💱 Ручной курс: 1 {data['abroad_currency']} = {manual_rate:.4f} {data['home_currency']}\n"
-                "Подходит?",
-                reply_markup=RATE_YES,
+                f"💱 ОБМЕННЫЙ КУРС запомнил и буду считать по нему: "
+                f"1 {data['abroad_currency']} = {manual_rate:.4f} {data['home_currency']}.\n"
+                "На сколько дней приезжаешь? (для дневного лимита)",
             )
 
         elif state.get("flow") == "trip_days":
@@ -609,7 +626,12 @@ def create_bot(token: str) -> telebot.TeleBot:
         else:  # rate_manual
             state["flow"] = "manual_rate"
             set_state(chat_id, state)
-            bot.send_message(chat_id, "Введи курс вручную (сколько домашних за 1 валюты места):")
+            bot.send_message(
+                chat_id,
+                f"💱 Введи свой ОБМЕННЫЙ курс — сколько рублей за 1 {data['abroad_currency']} "
+                "дают в твоём обменнике (обычно больше официального). "
+                "Напиши «авто», если хочешь вернуться к официальному.",
+            )
         bot.answer_callback_query(callback.id)
 
     def register_callback(name: str, func) -> None:
@@ -649,7 +671,7 @@ def create_bot(token: str) -> telebot.TeleBot:
         > сохранённый (при сбоях). Пометка объясняет, чем посчитано."""
         manual = trip[8]
         if manual:  # режим тестирования: руками заданный курс
-            return manual, " (тестируем с ручным курсом)"
+            return manual, " (ФАКТИЧЕСКИ, по твоему обменному курсу)"
         cross = trip[11]
         if cross:  # кросс-маршрут: обе пары одним запросом, чистая математика
             result = current_api.get_current_rate(
@@ -663,7 +685,7 @@ def create_bot(token: str) -> telebot.TeleBot:
                 leg2 = float(leg2)
                 rate = 1 / leg2
                 note = (
-                    f" (кросс-курс через {cross}: 1 RUB = {float(leg1):.4f} {cross}, "
+                    f" (кросс-курс ОФИЦИАЛЬНЫЙ через {cross}: 1 RUB = {float(leg1):.4f} {cross}, "
                     f"1 {cross} = {leg2 / float(leg1):.4f} {trip[4]})"
                 )
                 return rate, note
@@ -674,7 +696,7 @@ def create_bot(token: str) -> telebot.TeleBot:
         rate = float(live.get(trip[2], 0) or 0)
         if rate <= 0:
             return trip[5], f" (по сохранённому курсу {trip[5]:.4f} — сервис не отдал курс)"
-        return rate, " (реальный курс exchangerate.host)"
+        return rate, " (ОЦЕНОЧНО, по официальному курсу API)"
 
     def parse_number(message) -> None:
         """Число в чате = траты в валюте места; конвертация по живому курсу,

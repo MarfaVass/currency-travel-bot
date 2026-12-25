@@ -110,15 +110,15 @@ def run():
     feed(bot, "Россия")
     assert_contains("Базовая валюта: RUB", "страна выезда")
     feed(bot, "Турция")
-    assert_contains("Как будешь менять?", "выбор способа")
+    assert_contains("Как ведём расходы", "выбор расчёта")
 
     print("─ 🔀 кросс через USD:")
     feed_callback(bot, "rate_cross", len(sent))
     assert_contains("через какую валюту", "вопрос промежуточной")
     feed_callback(bot, "crosscur_USD", len(sent))
     try:
-        assert_contains("Чистая математика", "три строки курса")
-        assert_contains("Подходит?", "кнопки подтверждения")
+        assert_contains("ОФИЦИАЛЬНЫЙ КУРС", "три строки курса")
+        assert_contains("Как ведём расходы", "кнопки расчёта")
     except AssertionError:
         note = last_text()
         if "Лимит" in note or "не отвечает" in note:
@@ -151,13 +151,13 @@ def run():
     print("─ 💱 тестовый курс + «авто»:")
     feed_callback(bot, "setrate", len(sent))
     feed(bot, "12.5")
-    assert_contains("Тестовый курс принят", "ручной курс")
+    assert_contains("ОБМЕННЫЙ КУРС принят", "ручной курс")
     feed(bot, "100")
-    assert_contains("тестируем с ручным курсом", "расход по ручному курсу")
+    assert_contains("по твоему обменному курсу", "расход по ручному курсу")
     feed_callback(bot, "expcat_1", len(sent))
     feed_callback(bot, "setrate", len(sent))
     feed(bot, "авто")
-    assert_contains("Снова реальный курс", "возврат realtime")
+    assert_contains("Снова официальное", "возврат realtime")
 
     print()
     print("✅ Дымовой тест всего диалога пройден: кнопки wired, тупиков нет")
