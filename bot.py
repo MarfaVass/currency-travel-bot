@@ -297,31 +297,53 @@ def create_bot(token: str) -> telebot.TeleBot:
 
     # --- Диалоги ---------------------------------------------------------------
 
+    def show_rate_confirm(chat_id: int, data: dict) -> None:
+        """Показывает найденный курс (прямой или кросс) и кнопки «Подходит?»."""
+        lines = []
+        if data.get("cross_currency"):
+            intermediate = data["cross_currency"]
+            leg1, leg2, cross = data["cross_legs"]
+            lines += [
+                f"💱 Чистая математика через {intermediate}:",
+                f"1️⃣ Меняем: 1 RUB = {leg1:.4f} {intermediate}",
+                f"2️⃣ Далее: 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
+                f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB",
+                f"(столько рублей стоит одна {data['abroad_currency']}; "
+                f"1 RUB ≈ {data['live_reverse']:.4f} {data['abroad_currency']})\nПодходит?",
+            ]
+        else:
+            lines = [
+                "💱 Чистая математика курсов:",
+                f"1 RUB = {data['live_reverse']:.4f} {data['abroad_currency']}",
+                f"💵 Итог: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\nПодходит?",
+            ]
+        set_state(chat_id, {"flow": "rate_confirm", "data": data})
+        bot.send_message(chat_id, "\n".join(lines), reply_markup=RATE_YES)
+
     def start_rate_fetch(chat_id: int, data: dict, currency_code: str) -> None:
-        """Единая точка: запрос курса RUB -> код валюты; успех -> rate_confirm."""
+        """Единая точка: запрос курса RUB -> код валюты; успех — сразу матемитика."""
         data["abroad_currency"] = currency_code
         rate_result = current_api.get_current_rate(
             source=data["home_currency"], currencies=[currency_code]
         )
         if isinstance(rate_result, str):
-            set_state(chat_id, {"flow": "abroad_code", "data": data})
+            set_state(chat_id, {"flow": "exchange_pick", "data": data, "pinned_code": currency_code})
             bot.send_message(chat_id, rate_result)
             return
         rate = rate_result.get(currency_code)
         if not rate or not isinstance(rate, (int, float)) or rate <= 0:
-            set_state(chat_id, {"flow": "abroad_code", "data": data})
+            set_state(chat_id, {"flow": "exchange_pick", "data": data, "pinned_code": currency_code})
             bot.send_message(
                 chat_id,
-                f"Курс RUB → {currency_code} недоступен.\n"
-                "Проверь код (3 латинские буквы, например MAD) или напиши курс руками позже.",
+                f"Курс RUB → {currency_code} недоступен. "
+                "Можно задать его вручную кнопкой ✍️.",
             )
             return
         # /live даёт «сколько валюты места за 1 RUB» (RUBCNY=0.0818);
         # в проекте курс хранится «сколько RUB за 1 валюты места»
         data["rate"] = 1 / float(rate)
         data["live_reverse"] = float(rate)
-        set_state(chat_id, {"flow": "rate_fetched", "data": data})
-        bot.send_message(chat_id, f"💱 Смотрю курс RUB → {currency_code}...")
+        show_rate_confirm(chat_id, data)
 
     @bot.message_handler(content_types=["text"])
     def handle_text(message) -> None:
@@ -550,8 +572,7 @@ def create_bot(token: str) -> telebot.TeleBot:
         data["rate"] = 1 / leg2      # сколько RUB за 1 конечной
         data["live_reverse"] = leg2
         data["cross_legs"] = (leg1, cross, leg2)
-        set_state(chat_id, {"flow": "rate_fetched", "data": data})
-        bot.send_message(chat_id, "🔀 Считаю кросс-курс чистой математикой...")
+        show_rate_confirm(chat_id, data)
 
     def handle_cross_currency(callback) -> None:
         chat_id = callback.message.chat.id
