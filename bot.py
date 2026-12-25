@@ -593,7 +593,9 @@ def create_bot(token: str) -> telebot.TeleBot:
         # отдельный обработчик с приоритетом над общим меню
         bot.callback_query_handler(func=lambda call: call.data.startswith(name))(func)
 
-    register_callback("rate_", handle_rate_confirm)
+    # Регистрации: конкретные кнопки — раньше общих «rate_*» развилок
+    bot.callback_query_handler(func=lambda call: call.data in ("rate_ok", "rate_manual"))(handle_rate_confirm)
+    bot.callback_query_handler(func=lambda call: call.data in ("rate_direct", "rate_cross"))(handle_exchange_choice)
 
     def pending_expense_callback(callback) -> None:
         chat_id = callback.message.chat.id
