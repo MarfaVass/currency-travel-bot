@@ -1,0 +1,20 @@
+# Секреты
+.env
+
+# Мусор Python
+__pycache__/
+venv/
+.venv/
+*.pyc
+
+# БД
+*.db
+
+# Служебное vkbottle/telebot
+.bot-*
+
+# VS Code
+.vscode/
+
+# Системный мусор скринов
+screenshots/Снимок*

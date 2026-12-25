@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""API-модуль exchangerate.host: курсы в реальном времени и конвертация (урок VPd05).
+
+Отдельный модуль — по требованию архитектуры: бот не знает про HTTP,
+он работает только с функциями отсюда.
+
+Документация: /live (source, currencies), /convert (from, to, amount).
+"""
+
+import os
+
+import requests
+from dotenv import load_dotenv
+
+load_dotenv()
+API_KEY = os.getenv("CURRENCY_API_KEY")
+
+LIVE_URL = "https://api.exchangerate.host/live"
+CONVERT_URL = "https://api.exchangerate.host/convert"
+TIMEOUT = 10  # секунд
+NETWORK_FAIL = "⏳ Сервис курсов не отвечает. Попробуй ещё раз через минуту."
+
+# Популярные направления путешествий: страна -> валюта
+COUNTRY_CURRENCIES = {
+    "россия": "RUB",
+    "беларусь": "BYN",
+    "казахстан": "KZT",
+    "турция": "TRY",
+    "италия": "EUR",
+    "франция": "EUR",
+    "германия": "EUR",
+    "испания": "EUR",
+    "греция": "EUR",
+    "португалия": "EUR",
+    "китай": "CNY",
+    "япония": "JPY",
+    "тайланд": "THB",
+    "таиланд": "THB",
+    "вьетнам": "VND",
+    "оаэ": "AED",
+    "эмираты": "AED",
+    "египет": "EGP",
+    "индия": "INR",
+    "индонезия": "IDR",
+    "бали": "IDR",
+    "сша": "USD",
+    "канада": "CAD",
+    "мексика": "MXN",
+    "бразилия": "BRL",
+    "аргентина": "ARS",
+    "куба": "CUP",
+    "швейцария": "CHF",
+    "великобритания": "GBP",
+    "англия": "GBP",
+    "чехия": "CZK",
+    "польша": "PLN",
+    "узбекистан": "UZS",
+    "армения": "AMD",
+    "азербайджан": "AZN",
+    "грузия": "GEL",
+    "сербия": "RSD",
+    "израиль": "ILS",
+    "южная корея": "KRW",
+    "корея": "KRW",
+    "мальдивы": "MVR",
+    "юар": "ZAR",
+}
+
+
+def _error_text(data: dict) -> str:
+    """Приятный текст ошибки apilayer-формата (success=false, коды из документации)."""
+    error = data.get("error", {})
+    code = error.get("code")
+    error_type = (error.get("type") or "").lower()
+    if "rate_limit" in error_type:
+        return "⏳ Лимит запросов тарифа на минуту — подожди чуть-чуть и повтори"
+    if code == 101:
+        return "[!] Ключ exchangerate.host недействителен — проверь CURRENCY_API_KEY в .env"
+    if code == 104:
+        return "[!] Месячный лимит запросов исчерпан (бесплатный тариф: 100/месяц)"
+    if code == 105:
+        return "[!] На текущем тарифе этот запрос недоступен (нужен план выше)"
+    if code == 106:
+        return "[!] По этим валютам ничего не нашлось — проверь коды (EUR, USD, CNY...)"
+    if code in (201, 202):
+        return "[!] Неверный код валюты — напиши его по-английски (EUR, USD, CNY...)"
+    return f"[!] Сервис ответил ошибкой: {error.get('message', 'нет данных')}"
+
+
+def currency_for_country(country: str):
+    """Страна -> код валюты | None. Не чувствителен к регистру и ё/е."""
+    country = country.strip().lower().replace("ё", "е")
+    return COUNTRY_CURRENCIES.get(country)
+
+
+def get_current_rate(source: str = "USD", currencies: list[str] | None = None):
+    """Курсы в реальном времени: source -> {валюта: курс}. Возвращает dict | текст ошибки."""
+    if not API_KEY:
+        return "[!] Нет ключа CURRENCY_API_KEY в файле .env"
+    currencies = currencies or ["EUR", "GBP", "JPY"]
+    try:
+        response = requests.get(
+            LIVE_URL,
+            params={
+                "access_key": API_KEY,
+                "source": source,
+                "currencies": ",".join(currencies),
+            },
+            timeout=TIMEOUT,
+        )
+    except requests.RequestException:
+        return NETWORK_FAIL
+    if response.status_code != 200:
+        return f"[!] exchangerate.host код {response.status_code}"
+    data = response.json()
+    if not data.get("success", True):
+        return _error_text(data)
+    # /live отдаёт парные ключи вида "RUBCNY"; убираем префикс-source
+    source_used = data.get("source") or source.upper()
+    quotes = {}
+    for key, value in data.get("quotes", {}).items():
+        if isinstance(value, (int, float)) and key.startswith(source_used):
+            quotes[key[len(source_used):]] = value
+    return quotes
+
+
+def convert_currency(amount: float, from_currency: str, to_currency: str):
+    """Конвертация: amount -> сумма в to_currency | текст ошибки."""
+    if not API_KEY:
+        return "[!] Нет ключа CURRENCY_API_KEY в файле .env"
+    try:
+        response = requests.get(
+            CONVERT_URL,
+            params={
+                "access_key": API_KEY,
+                "from": from_currency,
+                "to": to_currency,
+                "amount": amount,
+            },
+            timeout=TIMEOUT,
+        )
+    except requests.RequestException:
+        return NETWORK_FAIL
+    if response.status_code != 200:
+        return f"[!] exchangerate.host код {response.status_code}"
+    data = response.json()
+    if not data.get("success", True):
+        return _error_text(data)
+    result = data.get("result")
+    if result is None:
+        return "[!] Не смогла конвертировать эти валюты — проверь коды (EUR, USD, CNY...)"
+    return float(result)
