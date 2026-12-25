@@ -250,9 +250,9 @@ def _box_line(text: str = "", width: int = 46) -> str:
 
 def print_rates_cli(source: str = "RUB", currencies: list[str] | None = None,
                     convert_amount: float = 1000) -> None:
-    """Красивый вывод тарифов в консоль (для тестирования модуля)."""
+    """Красивая сводка курсов в рамке."""
     currencies = currencies or ["CNY", "EUR", "USD"]
-    width = 46
+    width = 52
     title = " 💱 Путеводный кошелёк · exchangerate.host "
     print()
     print(_paint("╭" + "─" * (width - 2) + "╮", DIM))
@@ -266,17 +266,62 @@ def print_rates_cli(source: str = "RUB", currencies: list[str] | None = None,
         print(_box_line(f" Курсы 1 {source} =", width))
         for code, value in result.items():
             print(_box_line(f"   • {code}: {_paint(f'{value:.6f}', GREEN)}", width))
-
-    conversion = convert_currency(convert_amount, source, currencies[0])
-    if isinstance(conversion, str):
-        print(_box_line(f" {convert_amount} {source} -> {currencies[0]}: "
-                        f"{_paint(conversion, YELLOW)}", width))
-    else:
-        line = f" ✅ {convert_amount} {source} = {_paint(f'{conversion:.2f}', GREEN)} {currencies[0]}"
-        print(_box_line(line, width))
     print(_paint("─" * width, DIM))
     print()
 
 
+def cli_check() -> None:
+    """Интерактивная проверка модуля в терминале: живые запросы по твоему выбору."""
+    print()
+    print(_paint(" 💱 ПРОВЕРКА МОДУЛЯ exchangerate.host ", CYAN + BOLD))
+    print(_paint(" ──────────────────────────────────────────────", DIM))
+    while True:
+        print(_paint(" Что проверяем?", CYAN))
+        print("   1 — курсы по базовой валюте (живой /live)")
+        print("   2 — конвертация суммы (живой /convert)")
+        print("   3 — кросс-курс через промежуточную валюту")
+        print("   0 — выход")
+        choice = input(_paint(" Выбор: ", YELLOW)).strip()
+
+        if choice == "0":
+            print(_paint(" Пока! ✈️", DIM))
+            break
+        elif choice == "1":
+            source = input(" Базовая валюта (напр., RUB): ").strip().upper() or "RUB"
+            raw = input(" Какие валюты через запятую (напр., CNY,EUR,USD): ").strip()
+            currencies = [code.strip().upper() for code in raw.split(",") if code.strip()] or ["CNY", "EUR", "USD"]
+            print_rates_cli(source, currencies)
+        elif choice == "2":
+            try:
+                amount = float(input(" Сумма: ").strip().replace(",", "."))
+            except ValueError:
+                print(_paint(" Нужна сумма числом, например 1000", RED)); continue
+            from_code = input(" Из (напр., RUB): ").strip().upper() or "RUB"
+            to_code = input(" В (напр., CNY): ").strip().upper() or "CNY"
+            result = convert_currency(amount, from_code, to_code)
+            if isinstance(result, str):
+                print(_paint(f" {result}", RED))
+            else:
+                print(_paint(f" ✅ {amount:.2f} {from_code} = {result:.2f} {to_code}", GREEN))
+        elif choice == "3":
+            via_code = input(" Через какую валюту меняешь (напр., USD): ").strip().upper() or "USD"
+            dest_code = input(" Конечная валюта (напр., TRY): ").strip().upper() or "TRY"
+            pair = get_current_rate("RUB", [via_code, dest_code])
+            if isinstance(pair, str):
+                print(_paint(f" {pair}", RED)); continue
+            leg1 = float(pair.get(via_code) or 0)
+            leg2 = float(pair.get(dest_code) or 0)
+            if leg1 <= 0 or leg2 <= 0:
+                print(_paint(f" Пар не нашли: ответ {pair}", RED)); continue
+            print(_paint(f" 🔀 Кросс-курс через {via_code} (чистая математика):", CYAN))
+            print(f"   1️⃣ 1 RUB = {leg1:.4f} {via_code}")
+            print(f"   2️⃣ 1 {via_code} = {leg2 / leg1:.4f} {dest_code}")
+            print(f"   💵 Итог: 1 {dest_code} = {1 / leg2:.4f} RUB (это главное число)")
+        else:
+            print(_paint(" Нет такого пункта — 1, 2, 3 или 0", RED))
+
+
 if __name__ == "__main__":
-    print_rates_cli("RUB", ["CNY", "EUR", "USD"], 1000)
+    import colorama
+    colorama.just_fix_windows_console()
+    cli_check()
