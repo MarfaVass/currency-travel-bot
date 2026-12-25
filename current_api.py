@@ -19,6 +19,7 @@ LIVE_URL = "https://api.exchangerate.host/live"
 CONVERT_URL = "https://api.exchangerate.host/convert"
 TIMEOUT = 10  # секунд
 NETWORK_FAIL = "⏳ Сервис курсов не отвечает. Попробуй ещё раз через минуту."
+RATE_LIMIT = "⏳ Минутный лимит запросов тарифа — подожди минуту и повтори"
 
 # Популярные направления путешествий: страна -> валюта
 COUNTRY_CURRENCIES = {
@@ -110,6 +111,8 @@ def get_current_rate(source: str = "USD", currencies: list[str] | None = None):
         )
     except requests.RequestException:
         return NETWORK_FAIL
+    if response.status_code == 429:
+        return RATE_LIMIT
     if response.status_code != 200:
         return f"[!] exchangerate.host код {response.status_code}"
     data = response.json()
@@ -141,6 +144,8 @@ def convert_currency(amount: float, from_currency: str, to_currency: str):
         )
     except requests.RequestException:
         return NETWORK_FAIL
+    if response.status_code == 429:
+        return RATE_LIMIT
     if response.status_code != 200:
         return f"[!] exchangerate.host код {response.status_code}"
     data = response.json()
