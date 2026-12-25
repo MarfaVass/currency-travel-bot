@@ -38,12 +38,36 @@ import current_api  # noqa: E402  (импорты после проверки т
 import database
 from bot import create_bot, help_text  # noqa: E402
 
+import colorama  # noqa: E402
+
+colorama.just_fix_windows_console()
+CYAN, GREEN, DIM, RESET, BOLD = "\033[96m", "\033[92m", "\033[2m", "\033[0m", "\033[1m"
+
 bot = create_bot(BOT_TOKEN)
 
 if __name__ == "__main__":
-    print("=" * 50)
-    print("Путеводный кошелёк запущен: long polling (Ctrl+C — стоп)")
-    print(help_text())
-    print(f"БД: {database.DB_FILE}")
-    print("=" * 50)
+    width = 52
+    line = lambda: print(f"{DIM}{'─' * width}{RESET}")
+    print()
+    print(f"{CYAN}{BOLD}╭{'─' * width}╮{RESET}")
+    print(f"{DIM}│{RESET}  🧳 {'ПУТЕВОДНЫЙ КОШЕЛЁК':^47} {DIM}│{RESET}")
+    print(f"{DIM}│{RESET}  {'Telegram-миникошелёк · exchangerate.host':^45} {DIM}│{RESET}")
+    print(f"{CYAN}{BOLD}╰{'─' * width}╯{RESET}")
+    print()
+    line()
+    print(f"  {GREEN}●{RESET}  Бот на связи: {BOLD}@{bot.get_me().username}{RESET} (long polling, Ctrl+C — стоп)")
+    print(f"  {GREEN}●{RESET}  Валютный ключ: {BOLD}ok{RESET} (бесплатный тариф, экономим лимиты)")
+    print(f"  {GREEN}●{RESET}  База: {database.DB_FILE}")
+    line()
+    print(f"  {CYAN}Как протестировать:{RESET}")
+    module_lines = [
+        "1. В Telegram: /start -> 🧳 Новое путешествие",
+        "2. Страны -> курс -> дни -> стартовая сумма",
+        "3. Пиши числа в чат — это траты (живой курс + категории)",
+        "4. 📊 диаграмма трат · 📉 динамика курса · 💱 тестовый курс",
+    ]
+    for module_line in module_lines:
+        print(f"  {module_line}")
+    line()
+    print()
     bot.infinity_polling(skip_pending=True)

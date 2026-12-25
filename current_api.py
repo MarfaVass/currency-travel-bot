@@ -155,3 +155,57 @@ def convert_currency(amount: float, from_currency: str, to_currency: str):
     if result is None:
         return "[!] Не смогла конвертировать эти валюты — проверь коды (EUR, USD, CNY...)"
     return float(result)
+
+
+# --- Красивый CLI ---------------------------------------------------------------
+
+import colorama  # noqa: E402
+
+colorama.just_fix_windows_console()
+
+CYAN, YELLOW, DIM, RESET = "\033[96m", "\033[93m", "\033[2m", "\033[0m"
+GREEN, RED, BOLD = "\033[92m", "\033[91m", "\033[1m"
+
+
+def _paint(text: str, color: str) -> str:
+    return f"{color}{text}{RESET}"
+
+
+def _box_line(text: str = "", width: int = 46) -> str:
+    """Строка рамки: │ текст, выровненный до ширины │"""
+    visible = len(text)
+    return f"{DIM}│{RESET}{text}{' ' * (width - visible)}{DIM}│{RESET}"
+
+
+def print_rates_cli(source: str = "RUB", currencies: list[str] | None = None,
+                    convert_amount: float = 1000) -> None:
+    """Красивый вывод тарифов в консоль (для тестирования модуля)."""
+    currencies = currencies or ["CNY", "EUR", "USD"]
+    width = 46
+    title = " 💱 Путеводный кошелёк · exchangerate.host "
+    print()
+    print(_paint("╭" + "─" * (width - 2) + "╮", DIM))
+    print(_box_line(_paint(title, CYAN + BOLD), width))
+    print(_paint("╰" + "─" * (width - 2) + "╯", DIM))
+
+    result = get_current_rate(source, currencies)
+    if isinstance(result, str):
+        print(_box_line(_paint(result, RED), width))
+    else:
+        print(_box_line(f" Курсы 1 {source} =", width))
+        for code, value in result.items():
+            print(_box_line(f"   • {code}: {_paint(f'{value:.6f}', GREEN)}", width))
+
+    conversion = convert_currency(convert_amount, source, currencies[0])
+    if isinstance(conversion, str):
+        print(_box_line(f" {convert_amount} {source} -> {currencies[0]}: "
+                        f"{_paint(conversion, YELLOW)}", width))
+    else:
+        line = f" ✅ {convert_amount} {source} = {_paint(f'{conversion:.2f}', GREEN)} {currencies[0]}"
+        print(_box_line(line, width))
+    print(_paint("─" * width, DIM))
+    print()
+
+
+if __name__ == "__main__":
+    print_rates_cli("RUB", ["CNY", "EUR", "USD"], 1000)
