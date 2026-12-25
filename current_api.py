@@ -186,7 +186,10 @@ def get_current_rate(source: str = "USD", currencies: list[str] | None = None):
         return "[!] Неверный код валюты — напиши его ISO-кодом: MAD, MOP, BHD, EUR..."
     if response.status_code != 200:
         return f"[!] exchangerate.host код {response.status_code}"
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        return "⏳ Сервис вернул ответ не в JSON — подожди минуту и повтори"
     if not data.get("success", True):
         return _error_text(data)
     # /live отдаёт парные ключи вида "RUBCNY"; убираем префикс-source
@@ -219,7 +222,10 @@ def convert_currency(amount: float, from_currency: str, to_currency: str):
         return RATE_LIMIT
     if response.status_code != 200:
         return f"[!] exchangerate.host код {response.status_code}"
-    data = response.json()
+    try:
+        data = response.json()
+    except ValueError:
+        return "⏳ Сервис вернул ответ не в JSON — подожди минуту и повтори"
     if not data.get("success", True):
         return _error_text(data)
     result = data.get("result")
