@@ -23,6 +23,11 @@ CMD_HISTORY = "🧾 История расходов"
 CMD_SETRATE = "💱 Изменить курс"
 CMD_HELP = "ℹ️ Что ты умеешь"
 
+# Категории трат и их иконки (клавиатура выбора)
+EXPENSE_CATEGORIES = ["🍔 еда", "🏛 музеи", "🚕 такси", "🎁 сувениры", "🎬 развлекатель", "🗂 другое"]
+# «чистые» ключи категорий без иконок (в базу пишем их)
+CATEGORY_KEYS = ["еда", "музеи", "такси", "сувениры", "развлечения", "другое"]
+
 MENU_MARKUP = telebot.types.InlineKeyboardMarkup()
 MENU_MARKUP.row(telebot.types.InlineKeyboardButton("🧳 Новое путешествие", callback_data="newtrip"))
 MENU_MARKUP.row(telebot.types.InlineKeyboardButton("🗂 Мои путешествия", callback_data="trips"))
@@ -30,7 +35,11 @@ MENU_MARKUP.row(
     telebot.types.InlineKeyboardButton("💰 Баланс", callback_data="balance"),
     telebot.types.InlineKeyboardButton("🧾 История", callback_data="history"),
 )
-MENU_MARKUP.row(telebot.types.InlineKeyboardButton("💱 Изменить курс", callback_data="setrate"))
+MENU_MARKUP.row(
+    telebot.types.InlineKeyboardButton("💱 Курс", callback_data="setrate"),
+    telebot.types.InlineKeyboardButton("📉 Динамика курса", callback_data="chart"),
+)
+MENU_MARKUP.row(telebot.types.InlineKeyboardButton("📊 Диаграмма трат", callback_data="pie"))
 MENU_MARKUP.row(telebot.types.InlineKeyboardButton("ℹ️ Что ты умеешь", callback_data="help"))
 
 RATE_YES = types.InlineKeyboardMarkup()
@@ -39,22 +48,16 @@ RATE_YES.row(
     types.InlineKeyboardButton("✍️ Ввести вручную", callback_data="rate_manual"),
 )
 
-YES_NO = types.InlineKeyboardMarkup()
-YES_NO.row(
-    types.InlineKeyboardButton("✅ Учесть как расход", callback_data="expense_yes"),
-    types.InlineKeyboardButton("❌ Нет", callback_data="expense_no"),
-)
-
 
 def help_text() -> str:
     return (
         "👋 Я «Путеводный кошелёк» — миникошелёк для путешествий.\n\n"
-        "1️⃣ Создай путешествие: страна выезда + страна назначения\n"
-        "2️⃣ Бот покажет курс и спросит, подходит ли он\n"
-        "3️⃣ введи стартовую сумму — баланс появится в двух валютах\n"
-        "4️⃣ пиши в чат любые числа — бот пересчитает их в твою валюту\n"
-        "и предложит учесть как расход\n\n"
-        "Команды-дублёры: /newtrip /trips /balance /history /setrate"
+        "1️⃣ Создай путешествие: страны, курс, на сколько дней и сколько денег\n"
+        "2️⃣ Бот посчитает дневной лимит и покажет баланс в двух валютах\n"
+        "3️⃣ пиши в чат любые числа — это траты; выбери категорию\n"
+        "4️⃣ 📊 диаграмма трат и 📉 динамика курса — в меню\n"
+        "💱 «Курс» — тестовый курс обменника, «авто» возвращает официальный\n\n"
+        "Команды-дублёры: /newtrip /trips /balance /history /setrate /chart /pie"
     )
 
 
@@ -110,7 +113,9 @@ def create_bot(token: str) -> telebot.TeleBot:
             start_setrate(chat_id)
 
     @bot.callback_query_handler(
-        func=lambda callback: not callback.data.startswith(("rate_", "expense_", "switch_"))
+        func=lambda callback: not callback.data.startswith(
+            ("rate_", "expense_", "switch_", "expcat_", "chart", "pie")
+        )
     )
     def handle_callback(callback) -> None:
         message = callback.message
@@ -205,8 +210,11 @@ def create_bot(token: str) -> telebot.TeleBot:
             bot.send_message(chat_id, f"Расходов в №{trip[0]} пока нет. Пиши суммы в чат!")
             return
         lines = [f"🧾 История №{trip[0]} (последние):\n"]
-        for amount_abroad, amount_home, created in rows:
-            lines.append(f"• {amount_abroad:.2f} {trip[4]} = {amount_home:.2f} {trip[2]} · {created}")
+        for amount_abroad, amount_home, created, category, rate in rows:
+            lines.append(
+                f"• {amount_abroad:.2f} {trip[4]} = {amount_home:.2f} {trip[2]} · "
+                f"{category or 'без категории'} · курс {rate:.4f} · {created}"
+            )
         bot.send_message(chat_id, "\n".join(lines))
 
     # --- Диалоги ---------------------------------------------------------------
@@ -311,6 +319,23 @@ def create_bot(token: str) -> telebot.TeleBot:
                 reply_markup=RATE_YES,
             )
 
+        elif state.get("flow") == "trip_days":
+            try:
+                days = int(message.text.strip())
+                assert days > 0
+            except (ValueError, AssertionError):
+                bot.send_message(chat_id, "Нужно целое число дней, например 7")
+                return
+            state["data"]["days"] = days
+            state["flow"] = "start_amount"
+            set_state(chat_id, state)
+            data = state["data"]
+            bot.send_message(
+                chat_id,
+                f"Записал: {days} дн. Сколько берёшь с собой в {data['home_currency']}? "
+                "(стартовая сумма путешествия)",
+            )
+
         elif state.get("flow") == "start_amount":
             try:
                 amount = float(message.text.strip().replace(",", "."))
@@ -327,14 +352,18 @@ def create_bot(token: str) -> telebot.TeleBot:
                 abroad_currency=data["abroad_currency"],
                 rate=data["rate"],
                 start_amount_home=amount,
+                days=data["days"],
             )
             set_state(chat_id, None)
             trip = database.active_trip(chat_id)
+            daily = trip[7] / max(1, trip[9])
             bot.send_message(
                 chat_id,
                 f"🧳 Путешествие №{trip_id} создано!\n\n"
-                f"{trip[1]} → {trip[3]} · курс {trip[5]:.4f}\n"
-                f"Стартовый баланс: {trip[6]:.2f} {trip[2]} = {trip[7]:.2f} {trip[4]}\n\n"
+                f"{trip[1]} → {trip[3]} · на {trip[9]} дн.\n"
+                f"Курс: 1 {trip[4]} = {trip[5]:.4f} {trip[2]}\n"
+                f"Стартовый баланс: {trip[6]:.2f} {trip[2]} = {trip[7]:.2f} {trip[4]}\n"
+                f"📅 Дневной лимит: ≈ {daily:.2f} {trip[4]} в день\n\n"
                 "Пиши суммы расходов в чат (в валюте места)",
                 reply_markup=MENU_MARKUP,
             )
@@ -351,7 +380,7 @@ def create_bot(token: str) -> telebot.TeleBot:
             bot.answer_callback_query(callback.id, "Устарело — начни заново")
             return
         if callback.data == "rate_ok":
-            state["flow"] = "start_amount"
+            state["flow"] = "trip_days"
             set_state(chat_id, state)
             data = state["data"]
             bot.edit_message_reply_markup(
@@ -359,8 +388,8 @@ def create_bot(token: str) -> telebot.TeleBot:
             )
             bot.send_message(
                 chat_id,
-                f"Отлично! Сколько берёшь с собой в {data['home_currency']}? "
-                "(стартовая сумма путешествия)",
+                f"Отлично! На сколько дней приезжаешь в {data['abroad_country']}? "
+                "(чтобы я разделил бюджет на дневной лимит)",
             )
         else:  # rate_manual
             state["flow"] = "manual_rate"
@@ -411,7 +440,8 @@ def create_bot(token: str) -> telebot.TeleBot:
         return rate, " (реальный курс exchangerate.host)"
 
     def parse_number(message) -> None:
-        """Число в чате = сумма расходов в валюте места; конвертация по живому курсу."""
+        """Число в чате = траты в валюте места; конвертация по живому курсу,
+        затем выбор категории кнопкой."""
         chat_id = message.chat.id
         trip = database.active_trip(chat_id)
         if trip is None:
@@ -425,11 +455,156 @@ def create_bot(token: str) -> telebot.TeleBot:
             return
         rate_used, note = resolve_live_rate(trip)
         converted = amount * rate_used
+        category_keyboard = types.InlineKeyboardMarkup()
+        for start in range(0, len(EXPENSE_CATEGORIES), 2):
+            row = telebot.types.InlineKeyboardMarkup()
+            category_keyboard.row(
+                *(
+                    telebot.types.InlineKeyboardButton(
+                        EXPENSE_CATEGORIES[start + shift],
+                        callback_data=f"expcat_{start + shift}",
+                    )
+                    for shift in range(2)
+                    if start + shift < len(EXPENSE_CATEGORIES)
+                )
+            )
         set_state(chat_id, {"flow": "expense_confirm", "data": {"amount": amount, "rate": rate_used}})
         bot.send_message(
             chat_id,
-            f"{amount:.2f} {trip[4]} ≈ {converted:.2f} {trip[2]}{note}",
-            reply_markup=YES_NO,
+            f"{amount:.2f} {trip[4]} ≈ {converted:.2f} {trip[2]}{note}\n\n"
+            "Куда записать?",
+            reply_markup=category_keyboard,
         )
+
+    def handle_category_expense(callback) -> None:
+        chat_id = callback.message.chat.id
+        state = dialogs.get(chat_id, {})
+        if state.get("flow") != "expense_confirm":
+            bot.answer_callback_query(callback.id, "Уж неактуально")
+            return
+        try:
+            index = int(callback.data.split("_")[1])
+            category = CATEGORY_KEYS[index]
+        except (ValueError, IndexError):
+            bot.answer_callback_query(callback.id, "Не понял категорию")
+            return
+        amount = state["data"]["amount"]
+        rate_used = state["data"]["rate"]
+        updated, amount_home = database.add_expense(chat_id, amount, rate_used, category)
+        set_state(chat_id, None)
+        bot.answer_callback_query(callback.id, f"Записано: {category}")
+        daily_note = daily_limit_note(updated)
+        bot.send_message(
+            chat_id,
+            f"✅ {category}: -{amount:.2f} {updated[4]} = -{amount_home:.2f} {updated[2]}\n\n"
+            f"Остаток: {updated[7]:.2f} {updated[4]} = {updated[6]:.2f} {updated[2]}\n"
+            + daily_note,
+        )
+
+    bot.callback_query_handler(func=lambda call: call.data.startswith("expcat_"))(handle_category_expense)
+
+    def daily_limit_note(trip) -> str:
+        """Трекер дневного лимита: план на день vs потрачено сегодня."""
+        days = trip[9] or 0
+        if days <= 0:
+            return ""
+        passed = database.elapsed_days(trip)
+        remaining_days = max(1, days - passed)
+        daily_budget = trip[7] / remaining_days
+        spent_today = database.today_spent(trip[0])
+        note = f"📅 Дневной лимит ≈ {daily_budget:.2f} {trip[4]} (осталось {remaining_days} дн.)"
+        if spent_today > daily_budget:
+            note += f"\n⚠️ Сегодня уже потрачено {spent_today:.2f} — вылет за лимит!"
+        elif spent_today:
+            note += f"\nСегодня потрачено {spent_today:.2f} {trip[4]}"
+        return note
+
+    def rates_chart_image(trip) -> bytes | None:
+        """PNG-график динамики курса по тратам."""
+        import io
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.dates as mdates
+        from datetime import datetime as dt
+
+        history = database.rates_history(trip[0])
+        if len(history) < 2:
+            return None
+        timestamps = [dt.fromisoformat(row[1]) for row in history]
+        values = [row[0] for row in history]
+        figure, axis = matplotlib.pyplot.subplots(figsize=(7, 3.4))
+        axis.plot(timestamps, values, marker="o", color="#7a4a00")
+        axis.set_title(f"Динамика курса {trip[4]} → {trip[2]} по твоим тратам")
+        axis.set_ylabel(f"{trip[2]} за 1 {trip[4]}")
+        axis.grid(alpha=0.3)
+        axis.xaxis.set_major_formatter(mdates.DateFormatter("%d.%m %H:%M"))
+        figure.autofmt_xdate()
+        buffer = io.BytesIO()
+        figure.savefig(buffer, format="png", dpi=130, bbox_inches="tight")
+        matplotlib.pyplot.close(figure)
+        return buffer.getvalue()
+
+    def expenses_pie_image(trip) -> bytes | None:
+        """PNG круглая диаграмма трат по категориям."""
+        import io
+        import matplotlib
+        matplotlib.use("Agg")
+        totals = database.category_totals(trip[0])
+        if not totals:
+            return None
+        labels = [row[0] for row in totals]
+        sizes = [row[1] for row in totals]
+        figure, axis = matplotlib.pyplot.subplots(figsize=(5.4, 4.2))
+        axis.pie(sizes, labels=labels, autopct=lambda percent: f"{percent:.0f}%", startangle=90)
+        axis.set_title(f"Траты по категориям ({trip[4]})")
+        buffer = io.BytesIO()
+        figure.savefig(buffer, format="png", dpi=130, bbox_inches="tight")
+        matplotlib.pyplot.close(figure)
+        return buffer.getvalue()
+
+    def handle_chart(callback) -> None:
+        chat_id = callback.message.chat.id
+        trip = database.active_trip(chat_id)
+        if trip is None:
+            bot.send_message(chat_id, "Нет активного путешествия — создай 🧳")
+        else:
+            image = rates_chart_image(trip)
+            if image is None:
+                bot.send_message(chat_id, "Нужно минимум 2 траты — появится график курса 📉")
+            else:
+                bot.send_photo(chat_id, photo=image)
+        bot.answer_callback_query(callback.id)
+
+    def handle_pie(callback) -> None:
+        chat_id = callback.message.chat.id
+        trip = database.active_trip(chat_id)
+        if trip is None:
+            bot.send_message(chat_id, "Нет активного путешествия — создай 🧳")
+        else:
+            image = expenses_pie_image(trip)
+            if image is None:
+                bot.send_message(chat_id, "Трат пока нет — нечего рисовать 📊")
+            else:
+                bot.send_photo(chat_id, photo=image)
+                lines = [f"• {category}: {total:.2f} {trip[4]}" for category, total in database.category_totals(chat_id)]
+                bot.send_message(chat_id, "📊 По категориям:\n" + "\n".join(lines))
+        bot.answer_callback_query(callback.id)
+
+    bot.callback_query_handler(func=lambda call: call.data == "chart")(handle_chart)
+    bot.callback_query_handler(func=lambda call: call.data == "pie")(handle_pie)
+
+    def answer_menu(chat_id: int, action: str) -> None:
+        if action == "help" or action == "/start":
+            bot.send_message(chat_id, help_text(), reply_markup=MENU_MARKUP)
+        elif action == "newtrip" or action == "/newtrip":
+            start_newtrip(chat_id)
+        elif action == "trips" or action == "/switch":
+            show_trips(chat_id)
+        elif action == "balance" or action == "/balance":
+            show_balance(chat_id)
+        elif action == "history" or action == "/history":
+            show_history(chat_id)
+        elif action == "setrate" or action == "/setrate":
+            start_setrate(chat_id)
 
     return bot

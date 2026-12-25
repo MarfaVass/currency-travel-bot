@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
-"""SQLite-хранилище «миникошелька»: путешествия, балансы, расходы.
+"""SQLite-хранилище «миникошелька»: путешествия, балансы, расходы, категории.
 
 Каждый пользователь видит только свои путешествия; активное хранится отдельно.
+Расходы хранят категорию и курс на момент траты (для динамики обменников).
 """
 
 import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 
 DB_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "travel_wallet.db")
 
@@ -25,14 +26,23 @@ def _connect() -> sqlite3.Connection:
             rate            REAL NOT NULL,   -- сколько ДОМАШНЕЙ валюты за 1 валюты места
             balance_home    REAL NOT NULL,
             balance_abroad  REAL NOT NULL,
-            is_active       INTEGER NOT NULL DEFAULT 0
+            is_active       INTEGER NOT NULL DEFAULT 0,
+            days            INTEGER NOT NULL DEFAULT 0,   -- на сколько дней приехал
+            created_at      TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )
         """
     )
-    try:
-        connection.execute("ALTER TABLE trips ADD COLUMN manual_rate REAL")
-    except sqlite3.OperationalError:
-        pass  # колонка уже есть
+    for statement in (
+        "ALTER TABLE trips ADD COLUMN manual_rate REAL",
+        "ALTER TABLE trips ADD COLUMN days INTEGER",
+        "ALTER TABLE trips ADD COLUMN created_at TEXT",
+        "ALTER TABLE expenses ADD COLUMN category TEXT",
+        "ALTER TABLE expenses ADD COLUMN rate REAL",
+    ):
+        try:
+            connection.execute(statement)
+        except sqlite3.OperationalError:
+            pass  # колонка уже есть
     connection.execute(
         """
         CREATE TABLE IF NOT EXISTS expenses (
@@ -49,7 +59,7 @@ def _connect() -> sqlite3.Connection:
 
 def add_trip(user_id: int, home_country: str, home_currency: str,
              abroad_country: str, abroad_currency: str, rate: float,
-             start_amount_home: float) -> int:
+             start_amount_home: float, days: int) -> int:
     """Создаёт путешествие (сделав его активным) и возвращает id."""
     connection = _connect()
     try:
@@ -60,13 +70,14 @@ def add_trip(user_id: int, home_country: str, home_currency: str,
             """
             INSERT INTO trips (user_id, home_country, home_currency,
                                abroad_country, abroad_currency, rate,
-                               balance_home, balance_abroad, is_active)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+                               balance_home, balance_abroad, is_active, days, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 user_id, home_country, home_currency,
                 abroad_country, abroad_currency, rate,
                 start_amount_home, start_amount_home / rate,
+                days, datetime.now().isoformat(timespec="seconds"),
             ),
         )
         connection.commit()
@@ -81,7 +92,8 @@ def trips_of(user_id: int):
     try:
         return connection.execute(
             "SELECT id, home_country, home_currency, abroad_country, "
-            "abroad_currency, rate, balance_home, balance_abroad, is_active, manual_rate "
+            "abroad_currency, rate, balance_home, balance_abroad, is_active, "
+            "days, created_at, manual_rate "
             "FROM trips WHERE user_id = ? ORDER BY id DESC",
             (user_id,),
         ).fetchall()
@@ -90,12 +102,16 @@ def trips_of(user_id: int):
 
 
 def active_trip(user_id: int):
-    """Активное путешествие или None."""
+    """Активное путешествие или None. Индексы:
+    0 id, 1 home_country, 2 home_currency, 3 abroad_country, 4 abroad_currency,
+    5 rate, 6 balance_home, 7 balance_abroad, 8 manual_rate, 9 days, 10 created_at
+    """
     connection = _connect()
     try:
         return connection.execute(
             "SELECT id, home_country, home_currency, abroad_country, "
-            "abroad_currency, rate, balance_home, balance_abroad, manual_rate "
+            "abroad_currency, rate, balance_home, balance_abroad, manual_rate, "
+            "days, created_at "
             "FROM trips WHERE user_id = ? AND is_active = 1 ORDER BY id DESC LIMIT 1",
             (user_id,),
         ).fetchone()
@@ -137,11 +153,8 @@ def update_rate(user_id: int, rate: float, manual: bool = True) -> None:
         connection.close()
 
 
-def add_expense(user_id: int, amount_abroad: float, rate: float):
-    """Добавляет расход по переданному курсу; возвращает (updated_trip, amount_home).
-
-    rate передаёт вызывающий (бот): реальный с /live или ручной тестовый.
-    """
+def add_expense(user_id: int, amount_abroad: float, rate: float, category: str = "без категории"):
+    """Расход по переданному курсу, с категорией. Возвращает (updated_trip, amount_home)."""
     connection = _connect()
     try:
         trip = active_trip(user_id)
@@ -154,8 +167,9 @@ def add_expense(user_id: int, amount_abroad: float, rate: float):
             (amount_home, amount_abroad, trip[0]),
         )
         connection.execute(
-            "INSERT INTO expenses (trip_id, amount_abroad, amount_home) VALUES (?, ?, ?)",
-            (trip[0], amount_abroad, amount_home),
+            "INSERT INTO expenses (trip_id, amount_abroad, amount_home, category, rate) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (trip[0], amount_abroad, amount_home, category, rate),
         )
         connection.commit()
         updated = active_trip(user_id)
@@ -165,19 +179,81 @@ def add_expense(user_id: int, amount_abroad: float, rate: float):
 
 
 def expenses_of(user_id: int, limit: int = 10):
-    """Расходы активного путешествия, свежие сверху."""
+    """Расходы активного путешествия, свежие сверху: (abroad, home, created, category, rate)."""
     connection = _connect()
     try:
         trip = active_trip(user_id)
         if trip is None:
             return []
         return connection.execute(
-            "SELECT amount_abroad, amount_home, created_at FROM expenses "
-            "WHERE trip_id = ? ORDER BY id DESC LIMIT ?",
+            "SELECT amount_abroad, amount_home, created_at, category, rate "
+            "FROM expenses WHERE trip_id = ? ORDER BY id DESC LIMIT ?",
             (trip[0], limit),
         ).fetchall()
     finally:
         connection.close()
+
+
+def rates_history(user_id: int, limit: int = 20):
+    """Курсы на момент трат (свежие последними): [(rate, created_at), ...]."""
+    connection = _connect()
+    try:
+        trip = active_trip(user_id)
+        if trip is None:
+            return []
+        rows = connection.execute(
+            "SELECT rate, created_at FROM expenses WHERE trip_id = ? "
+            "ORDER BY id ASC LIMIT ?",
+            (trip[0], limit),
+        ).fetchall()
+        return [(row[0], row[1]) for row in rows if row[0]]
+    finally:
+        connection.close()
+
+
+def category_totals(user_id: int):
+    """Суммы трат в валюте места по категориям активного путешествия."""
+    connection = _connect()
+    try:
+        trip = active_trip(user_id)
+        if trip is None:
+            return []
+        return connection.execute(
+            "SELECT COALESCE(category, 'без категории') AS cat, SUM(amount_abroad) "
+            "FROM expenses WHERE trip_id = ? GROUP BY cat ORDER BY 2 DESC",
+            (trip[0],),
+        ).fetchall()
+    finally:
+        connection.close()
+
+
+def today_spent(user_id: int):
+    """Сколько валюты места потрачено сегодня (для трекера лимита)."""
+    connection = _connect()
+    try:
+        trip = active_trip(user_id)
+        if trip is None:
+            return 0.0
+        row = connection.execute(
+            "SELECT SUM(amount_abroad) FROM expenses WHERE trip_id = ? "
+            "AND DATE(created_at) = DATE('now', 'localtime')",
+            (trip[0],),
+        ).fetchone()
+        return float(row[0] or 0.0)
+    finally:
+        connection.close()
+
+
+def elapsed_days(trip) -> int:
+    """Сколько полных дней прошло с приезда (0 = сегодня)."""
+    created = trip[10]
+    if not created:
+        return 0
+    try:
+        start = datetime.fromisoformat(created)
+        return max(0, (datetime.now() - start).days)
+    except ValueError:
+        return 0
 
 
 def now_text() -> str:
