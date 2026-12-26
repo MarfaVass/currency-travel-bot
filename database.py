@@ -60,8 +60,12 @@ def _connect() -> sqlite3.Connection:
 
 def add_trip(user_id: int, home_country: str, home_currency: str,
              abroad_country: str, abroad_currency: str, rate: float,
-             start_amount_home: float, days: int, cross_currency: str | None = None) -> int:
-    """Создаёт путешествие (сделав его активным) и возвращает id."""
+             start_amount_home: float, days: int, cross_currency: str | None = None,
+             rate_is_manual: bool = False) -> int:
+    """Создаёт путешествие (сделав его активным) и возвращает id.
+
+    rate_is_manual=True — курс задан пользователем как фактический обменный:
+    он фиксируется в manual_rate и траты считаются по нему."""
     connection = _connect()
     try:
         connection.execute(
@@ -72,15 +76,15 @@ def add_trip(user_id: int, home_country: str, home_currency: str,
             INSERT INTO trips (user_id, home_country, home_currency,
                                abroad_country, abroad_currency, rate,
                                balance_home, balance_abroad, is_active, days, created_at,
-                               cross_currency)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                               cross_currency, manual_rate)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
             """,
             (
                 user_id, home_country, home_currency,
                 abroad_country, abroad_currency, rate,
                 start_amount_home, start_amount_home / rate,
                 days, datetime.now().isoformat(timespec="seconds"),
-                cross_currency,
+                cross_currency, float(rate) if rate_is_manual else None,
             ),
         )
         connection.commit()
@@ -198,50 +202,41 @@ def expenses_of(user_id: int, limit: int = 10):
         connection.close()
 
 
-def rates_history(user_id: int, limit: int = 20):
-    """Курсы на момент трат (свежие последними): [(rate, created_at), ...]."""
+def rates_history(trip_id: int, limit: int = 20):
+    """Курсы на момент трат поездки (по хронологии): [(rate, created_at), ...]."""
     connection = _connect()
     try:
-        trip = active_trip(user_id)
-        if trip is None:
-            return []
         rows = connection.execute(
-            "SELECT rate, created_at FROM expenses WHERE trip_id = ? "
+            "SELECT rate, created_at FROM expenses WHERE trip_id = ? AND rate IS NOT NULL "
             "ORDER BY id ASC LIMIT ?",
-            (trip[0], limit),
+            (trip_id, limit),
         ).fetchall()
-        return [(row[0], row[1]) for row in rows if row[0]]
+        return [(row[0], row[1]) for row in rows]
     finally:
         connection.close()
 
 
-def category_totals(user_id: int):
-    """Суммы трат в валюте места по категориям активного путешествия."""
+def category_totals(trip_id: int):
+    """Суммы трат в валюте места по категориям поездки."""
     connection = _connect()
     try:
-        trip = active_trip(user_id)
-        if trip is None:
-            return []
         return connection.execute(
             "SELECT COALESCE(category, 'без категории') AS cat, SUM(amount_abroad) "
             "FROM expenses WHERE trip_id = ? GROUP BY cat ORDER BY 2 DESC",
-            (trip[0],),
+            (trip_id,),
         ).fetchall()
     finally:
         connection.close()
 
 
-def today_spent(user_id: int):
-    """Сколько валюты места потрачено сегодня (для трекера лимита)."""
+def today_spent(trip_id: int):
+    """Сколько валюты места потрачено сегодня в поездке (трекер лимита)."""
     connection = _connect()
     try:
-        trip = active_trip(user_id)
-        if trip is None:
-            return 0.0
         row = connection.execute(
             "SELECT SUM(amount_abroad) FROM expenses WHERE trip_id = ? "
             "AND DATE(created_at) = DATE('now', 'localtime')",
-            (trip[0],),
+            (trip_id,),
         ).fetchone()
         return float(row[0] or 0.0)
     finally:

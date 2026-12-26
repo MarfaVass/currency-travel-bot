@@ -7,6 +7,10 @@
 
 import json
 
+import matplotlib
+matplotlib.use("Agg")  # рендер в память, без окон — импорт и бекенд настраиваем ОДИН раз при старте
+import matplotlib.pyplot as plt
+
 from dotenv import load_dotenv
 import telebot
 from telebot import types
@@ -257,6 +261,8 @@ def create_bot(token: str) -> telebot.TeleBot:
                     f"{code} — как в обменниках", callback_data=f"currency_{code}"
                 )
             )
+        # ВАЖНО: переводим стейт в exchange_pick, иначе нажатие валюты отбьётся «Устарело»
+        set_state(chat_id, {"flow": "exchange_pick", "data": data})
         bot.send_message(
             chat_id,
             f"⚖️ В {country_name} официально ходят несколько валют — какую берём?",
@@ -439,6 +445,7 @@ def create_bot(token: str) -> telebot.TeleBot:
             )
 
         elif state.get("flow") in ("manual_rate", "setrate"):
+            data = state["data"]  # единая точка: обе ветки используют данные диалога
             word = message.text.strip().lower()
             if state["flow"] == "setrate" and word in ("авто", "auto", "official", "официальный"):
                 trip = database.active_trip(chat_id)
@@ -474,7 +481,6 @@ def create_bot(token: str) -> telebot.TeleBot:
             )
             state["flow"] = "trip_days"
             set_state(chat_id, state)
-            data = state["data"]
             bot.send_message(
                 chat_id,
                 f"💱 ОБМЕННЫЙ КУРС запомнил и буду считать по нему: "
@@ -517,6 +523,7 @@ def create_bot(token: str) -> telebot.TeleBot:
                 start_amount_home=amount,
                 days=data["days"],
                 cross_currency=data.get("cross_currency"),
+                rate_is_manual=bool(data.get("rate_source_note")),
             )
             set_state(chat_id, None)
             trip = database.active_trip(chat_id)
@@ -539,16 +546,20 @@ def create_bot(token: str) -> telebot.TeleBot:
     # --- Выбор способа обмена: прямой или кросс-курс ---------------------------
 
     def handle_exchange_choice(callback) -> None:
+        """Кнопки: ОЦЕНОЧНО по официальному / КРОСС / обменный ФАКТИЧЕСКИ.
+        rate_manual допустим из двух потоков: сразу после валюты (exchange_pick)
+        и после показа официального (rate_confirm) — логика одна."""
         chat_id = callback.message.chat.id
         state = dialogs.get(chat_id, {})
-        if state.get("flow") != "exchange_pick":
+        flow = state.get("flow")
+        if flow not in ("exchange_pick", "rate_confirm"):
             bot.answer_callback_query(callback.id, "Устарело — начни заново")
             return
         data = state["data"]
         code = state.get("pinned_code") or data.get("abroad_currency", "")
         if callback.data == "rate_direct":
             start_rate_fetch(chat_id, data, code)
-        else:  # rate_cross
+        elif callback.data == "rate_cross":
             data["abroad_currency"] = code
             set_state(chat_id, {"flow": "cross_inter", "data": data})
             bot.send_message(
@@ -556,6 +567,15 @@ def create_bot(token: str) -> telebot.TeleBot:
                 f"🔀 Кросс-курс: через какую валюту меняешь RUB → {code}?\n"
                 "(обычно USD или EUR — как в обменнике)",
                 reply_markup=CROSS_SUGGEST,
+            )
+        else:  # rate_manual — фактический обменный курс (в любом из потоков)
+            data["abroad_currency"] = code
+            set_state(chat_id, {"flow": "manual_rate", "data": data})
+            bot.send_message(
+                chat_id,
+                f"💱 Введи свой ОБМЕННЫЙ курс — сколько рублей за 1 {code} "
+                "дают в твоём обменнике (обычно больше официального). "
+                "Напиши «авто», если хочешь вернуться к официальному.",
             )
         bot.answer_callback_query(callback.id)
 
@@ -611,19 +631,19 @@ def create_bot(token: str) -> telebot.TeleBot:
         if state.get("flow") != "rate_confirm":
             bot.answer_callback_query(callback.id, "Устарело — начни заново")
             return
+        data = state["data"]  # обе ветки используют валюту места — достаём один раз
         if callback.data == "rate_ok":
             state["flow"] = "trip_days"
             set_state(chat_id, state)
-            data = state["data"]
             bot.edit_message_reply_markup(
                 chat_id, callback.message.message_id
             )
             bot.send_message(
                 chat_id,
-                f"Отлично! На сколько дней приезжаешь в {data['abroad_country']}? "
-                "(чтобы я разделил бюджет на дневной лимит)",
+                f"🏦 Оценочно по официальному. На сколько дней приезжаешь в "
+                f"{data['abroad_country']}? (для дневного лимита)",
             )
-        else:  # rate_manual
+        else:  # rate_manual — фактический обменный курс
             state["flow"] = "manual_rate"
             set_state(chat_id, state)
             bot.send_message(
@@ -638,32 +658,11 @@ def create_bot(token: str) -> telebot.TeleBot:
         # отдельный обработчик с приоритетом над общим меню
         bot.callback_query_handler(func=lambda call: call.data.startswith(name))(func)
 
-    # Регистрации: конкретные кнопки — раньше общих «rate_*» развилок
-    bot.callback_query_handler(func=lambda call: call.data in ("rate_ok", "rate_manual"))(handle_rate_confirm)
-    bot.callback_query_handler(func=lambda call: call.data in ("rate_direct", "rate_cross"))(handle_exchange_choice)
-
-    def pending_expense_callback(callback) -> None:
-        chat_id = callback.message.chat.id
-        state = dialogs.get(chat_id, {})
-        if state.get("flow") != "expense_confirm":
-            bot.answer_callback_query(callback.id, "Уже неактуально")
-            return
-        if callback.data == "expense_yes":
-            amount = state["data"]["amount"]
-            rate_used = state["data"]["rate"]
-            updated, amount_home = database.add_expense(chat_id, amount, rate_used)
-            set_state(chat_id, None)
-            bot.send_message(
-                chat_id,
-                f"✅ Записал: -{amount:.2f} {updated[4]}\n\n"
-                f"Остаток: {updated[7]:.2f} {updated[4]} = {updated[6]:.2f} {updated[2]}",
-            )
-        else:
-            set_state(chat_id, None)
-            bot.send_message(chat_id, "Ок, не считаем 🙂")
-        bot.answer_callback_query(callback.id)
-
-    register_callback("expense_", pending_expense_callback)
+    # Регистрации: кнопки подтверждения и выбора способа обмены — конкретные до общих
+    bot.callback_query_handler(func=lambda call: call.data == "rate_ok")(handle_rate_confirm)
+    bot.callback_query_handler(
+        func=lambda call: call.data in ("rate_direct", "rate_cross", "rate_manual")
+    )(handle_exchange_choice)
 
     def resolve_live_rate(trip):
         """Курс для расчёта трат: как реально менял пользователь.
@@ -767,6 +766,11 @@ def create_bot(token: str) -> telebot.TeleBot:
         days = trip[9] or 0
         if days <= 0:
             return ""
+        if trip[7] <= 0:
+            return (
+                f"💸 Бюджет поездки исчерпан: перерасход {abs(trip[7]):.2f} {trip[4]}. "
+                "Дневной лимит больше не делится — можно создать новое путешествие 🧳"
+            )
         passed = database.elapsed_days(trip)
         remaining_days = max(1, days - passed)
         daily_budget = trip[7] / remaining_days
@@ -781,8 +785,6 @@ def create_bot(token: str) -> telebot.TeleBot:
     def rates_chart_image(trip) -> bytes | None:
         """PNG-график динамики курса по тратам."""
         import io
-        import matplotlib
-        matplotlib.use("Agg")
         import matplotlib.dates as mdates
         from datetime import datetime as dt
 
@@ -791,7 +793,7 @@ def create_bot(token: str) -> telebot.TeleBot:
             return None
         timestamps = [dt.fromisoformat(row[1]) for row in history]
         values = [row[0] for row in history]
-        figure, axis = matplotlib.pyplot.subplots(figsize=(7, 3.4))
+        figure, axis = plt.subplots(figsize=(7, 3.4))
         axis.plot(timestamps, values, marker="o", color="#7a4a00")
         axis.set_title(f"Динамика курса {trip[4]} → {trip[2]} по твоим тратам")
         axis.set_ylabel(f"{trip[2]} за 1 {trip[4]}")
@@ -800,25 +802,23 @@ def create_bot(token: str) -> telebot.TeleBot:
         figure.autofmt_xdate()
         buffer = io.BytesIO()
         figure.savefig(buffer, format="png", dpi=130, bbox_inches="tight")
-        matplotlib.pyplot.close(figure)
+        plt.close(figure)
         return buffer.getvalue()
 
     def expenses_pie_image(trip) -> bytes | None:
         """PNG круглая диаграмма трат по категориям."""
         import io
-        import matplotlib
-        matplotlib.use("Agg")
         totals = database.category_totals(trip[0])
         if not totals:
             return None
         labels = [row[0] for row in totals]
         sizes = [row[1] for row in totals]
-        figure, axis = matplotlib.pyplot.subplots(figsize=(5.4, 4.2))
+        figure, axis = plt.subplots(figsize=(5.4, 4.2))
         axis.pie(sizes, labels=labels, autopct=lambda percent: f"{percent:.0f}%", startangle=90)
         axis.set_title(f"Траты по категориям ({trip[4]})")
         buffer = io.BytesIO()
         figure.savefig(buffer, format="png", dpi=130, bbox_inches="tight")
-        matplotlib.pyplot.close(figure)
+        plt.close(figure)
         return buffer.getvalue()
 
     def handle_chart(callback) -> None:
@@ -845,7 +845,7 @@ def create_bot(token: str) -> telebot.TeleBot:
                 bot.send_message(chat_id, "Трат пока нет — нечего рисовать 📊")
             else:
                 bot.send_photo(chat_id, photo=image)
-                lines = [f"• {category}: {total:.2f} {trip[4]}" for category, total in database.category_totals(chat_id)]
+                lines = [f"• {category}: {total:.2f} {trip[4]}" for category, total in database.category_totals(trip[0])]
                 bot.send_message(chat_id, "📊 По категориям:\n" + "\n".join(lines))
         bot.answer_callback_query(callback.id)
 
