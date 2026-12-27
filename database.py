@@ -175,9 +175,10 @@ def add_expense(user_id: int, amount_abroad: float, rate: float, category: str =
             (amount_home, amount_abroad, trip[0]),
         )
         connection.execute(
-            "INSERT INTO expenses (trip_id, amount_abroad, amount_home, category, rate) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (trip[0], amount_abroad, amount_home, category, rate),
+            "INSERT INTO expenses (trip_id, amount_abroad, amount_home, category, rate, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (trip[0], amount_abroad, amount_home, category, rate,
+             datetime.now().isoformat(sep=" ", timespec="seconds")),
         )
         connection.commit()
         updated = active_trip(user_id)
@@ -230,13 +231,14 @@ def category_totals(trip_id: int):
 
 
 def today_spent(trip_id: int):
-    """Сколько валюты места потрачено сегодня в поездке (трекер лимита)."""
+    """Сколько валюты места потрачено сегодня (по ЛОКАЛЬНЫМ датам, не UTC)."""
     connection = _connect()
     try:
+        local_today = datetime.now().strftime("%Y-%m-%d")
         row = connection.execute(
             "SELECT SUM(amount_abroad) FROM expenses WHERE trip_id = ? "
-            "AND DATE(created_at) = DATE('now', 'localtime')",
-            (trip_id,),
+            "AND SUBSTR(created_at, 1, 10) = ?",
+            (trip_id, local_today),
         ).fetchone()
         return float(row[0] or 0.0)
     finally:

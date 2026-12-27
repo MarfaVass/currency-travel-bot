@@ -54,8 +54,11 @@ RATE_YES.row(
 
 HOW_EXCHANGE = types.InlineKeyboardMarkup()
 HOW_EXCHANGE.row(
-    types.InlineKeyboardButton("💸 Оценочно: по официальному", callback_data="rate_direct"),
-    types.InlineKeyboardButton("💱 Обменял: свой курс", callback_data="rate_cross"),
+    types.InlineKeyboardButton("💸 Оценочно: по официальному", callback_data="rate_direct")
+)
+HOW_EXCHANGE.row(
+    types.InlineKeyboardButton("💱 Обменял: свой курс", callback_data="rate_manual"),
+    types.InlineKeyboardButton("🔀 Кросс-курс", callback_data="rate_cross"),
 )
 
 CROSS_SUGGEST = types.InlineKeyboardMarkup()
