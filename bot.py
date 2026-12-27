@@ -727,6 +727,9 @@ def create_bot(token: str) -> telebot.TeleBot:
                 )
             )
         set_state(chat_id, {"flow": "expense_confirm", "data": {"amount": amount, "rate": rate_used}})
+        category_keyboard.row(
+            types.InlineKeyboardButton("❌ Не считать / 🏠 Меню", callback_data="expcat_cancel")
+        )
         bot.send_message(
             chat_id,
             f"{amount:.2f} {trip[4]} ≈ {converted:.2f} {trip[2]}{note}\n\n"
@@ -739,6 +742,15 @@ def create_bot(token: str) -> telebot.TeleBot:
         state = dialogs.get(chat_id, {})
         if state.get("flow") != "expense_confirm":
             bot.answer_callback_query(callback.id, "Уж неактуально")
+            return
+        if callback.data == "expcat_cancel":
+            set_state(chat_id, None)
+            bot.answer_callback_query(callback.id, "Не записал")
+            bot.send_message(
+                chat_id,
+                "Ок, не считаем 🙂",
+                reply_markup=MENU_MARKUP,
+            )
             return
         try:
             index = int(callback.data.split("_")[1])
@@ -757,6 +769,7 @@ def create_bot(token: str) -> telebot.TeleBot:
             f"✅ {category}: -{amount:.2f} {updated[4]} = -{amount_home:.2f} {updated[2]}\n\n"
             f"Остаток: {updated[7]:.2f} {updated[4]} = {updated[6]:.2f} {updated[2]}\n"
             + daily_note,
+            reply_markup=MENU_MARKUP,
         )
 
     bot.callback_query_handler(func=lambda call: call.data.startswith("expcat_"))(handle_category_expense)
