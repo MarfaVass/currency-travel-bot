@@ -61,6 +61,12 @@ HOW_EXCHANGE.row(
     types.InlineKeyboardButton("🔀 Кросс-курс", callback_data="rate_cross"),
 )
 
+CROSS_RATE_YES = types.InlineKeyboardMarkup()
+CROSS_RATE_YES.row(
+    types.InlineKeyboardButton("✅ Считаю по официальному кроссу", callback_data="rate_ok"),
+    types.InlineKeyboardButton("💱 Введу обменник: сколько TRY за 1 USD", callback_data="crossleg_manual"),
+)
+
 CROSS_SUGGEST = types.InlineKeyboardMarkup()
 CROSS_SUGGEST.row(
     types.InlineKeyboardButton("🇺🇸 USD", callback_data="crosscur_USD"),
@@ -139,7 +145,8 @@ def create_bot(token: str) -> telebot.TeleBot:
 
     @bot.callback_query_handler(
         func=lambda callback: not callback.data.startswith(
-            ("rate_", "expense_", "switch_", "expcat_", "crosscur_", "country_", "currency_", "chart", "pie")
+            ("rate_", "expense_", "switch_", "expcat_", "crosscur_", "crossleg_",
+         "country_", "currency_", "chart", "pie")
         )
     )
     def handle_callback(callback) -> None:
@@ -326,9 +333,12 @@ def create_bot(token: str) -> telebot.TeleBot:
             leg1, leg2, cross = data["cross_legs"]
             lines += [
                 f"🏦 ОФИЦИАЛЬНЫЙ КУРС (exchangerate.host, через {intermediate}):",
-                f"1️⃣ 1 RUB = {leg1:.4f} {intermediate}",
-                f"2️⃣ 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}",
-                f"💵 Информационно: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\n",
+                f"1️⃣ Дома: 1 RUB = {leg1:.4f} {intermediate}  (меняешь рубли на доллары)",
+                f"2️⃣ На месте: 1 {intermediate} = {leg2:.4f} {data['abroad_currency']}  "
+                f"(доллары на {data['abroad_currency']})",
+                f"💵 Информационный кросс: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\n",
+                f"Ты летишь с {intermediate} в кармане — если обменник на месте дал "
+                f"хуже официального, введёшь свой фактический:",
             ]
         else:
             lines = [
@@ -337,11 +347,16 @@ def create_bot(token: str) -> telebot.TeleBot:
                 f"💵 Информационно: 1 {data['abroad_currency']} = {data['rate']:.4f} RUB\n",
             ]
         lines.append(
-            "В обменниках реально дают обычно хуже официального.\n"
             "Как ведём расходы: оценочно по официальному — или ты уже обменял и скажешь фактический?"
         )
+        if data.get("cross_currency"):
+            # Второй обмен происходит ЗА ГРАНИЦЕЙ: обменный вводится как
+            # «сколько TRY за 1 USD», а не «сколько RUB за 1 TRY»
+            confirm_markup = CROSS_RATE_YES
+        else:
+            confirm_markup = RATE_YES
         set_state(chat_id, {"flow": "rate_confirm", "data": data})
-        bot.send_message(chat_id, "\n".join(lines), reply_markup=RATE_YES)
+        bot.send_message(chat_id, "\n".join(lines), reply_markup=confirm_markup)
 
     def start_rate_fetch(chat_id: int, data: dict, currency_code: str) -> None:
         """Единая точка: запрос курса RUB -> код валюты; успех — сразу матемитика."""
@@ -409,6 +424,35 @@ def create_bot(token: str) -> telebot.TeleBot:
                     )
                 return
             start_exchange_pick(chat_id, data, message.text.strip(), options)
+
+        elif state.get("flow") == "cross_leg2":
+            # Обменник на месте: сколько TRY дают за 1 USD — считаем кросс факт
+            try:
+                leg2_actual = float(message.text.strip().replace(",", "."))
+                assert leg2_actual > 0
+            except (ValueError, AssertionError):
+                bot.send_message(
+                    chat_id,
+                    f"Нужно положительное число — сколько {state['data']['abroad_currency']} за 1 "
+                    f"{state['data']['cross_currency']} например 50",
+                )
+                return
+            data = state["data"]
+            leg1 = data["cross_legs"][0]
+            cross = leg1 * leg2_actual  # TRY за 1 RUB фактический
+            data["rate"] = 1 / cross    # RUB за 1 TRY фактический
+            data["rate_source_note"] = (
+                f" (ФАКТИЧЕСКИ по кроссу через {data['cross_currency']}: "
+                f"1 RUB = {leg1:.4f} {data['cross_currency']} дома, "
+                f"1 {data['cross_currency']} = {leg2_actual:.2f} {data['abroad_currency']} на месте)"
+            )
+            state["flow"] = "trip_days"
+            set_state(chat_id, state)
+            bot.send_message(
+                chat_id,
+                f"💱 ФАКТИЧЕСКИЙ кросс-курс запомнил: 1 {data['abroad_currency']} = "
+                f"{data['rate']:.4f} {data['home_currency']}.\nНа сколько дней приезжаешь?",
+            )
 
         elif state.get("flow") == "cross_inter":
             code = message.text.strip().upper()
@@ -572,6 +616,14 @@ def create_bot(token: str) -> telebot.TeleBot:
                 "(обычно USD или EUR — как в обменнике)",
                 reply_markup=CROSS_SUGGEST,
             )
+        elif callback.data == "crossleg_manual":
+            # Кросс-маршрут: обменный вводится как «сколько валюты места за 1 промежуточной»
+            set_state(chat_id, {"flow": "cross_leg2", "data": data})
+            bot.send_message(
+                chat_id,
+                f"💱 Сколько {data['abroad_currency']} дают за 1 {data['cross_currency']} "
+                "в обменнике на месте? (обычно меньше официального)",
+            )
         else:  # rate_manual — фактический обменный курс (в любом из потоков)
             data["abroad_currency"] = code
             set_state(chat_id, {"flow": "manual_rate", "data": data})
@@ -626,6 +678,7 @@ def create_bot(token: str) -> telebot.TeleBot:
         bot.answer_callback_query(callback.id)
 
     bot.callback_query_handler(func=lambda call: call.data.startswith("crosscur_"))(handle_cross_currency)
+    bot.callback_query_handler(func=lambda call: call.data == "crossleg_manual")(handle_exchange_choice)
 
     # --- Кнопки подтверждения курса и расхода ---------------------------------
 
