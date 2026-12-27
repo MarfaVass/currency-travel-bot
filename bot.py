@@ -77,7 +77,8 @@ def help_text() -> str:
         "3️⃣ пиши в чат любые числа — это траты; выбери категорию\n"
         "4️⃣ 📊 диаграмма трат и 📉 динамика курса — в меню\n"
         "💱 «Курс» — фактический курс твоего обменника (расчёты фактические);\n"
-        "   «авто» возвращает официальному API — расчёты оценочные\n\n"
+        "   «авто» возвращает официальному API — расчёты оценочные\n"
+        "🔀 Кросс-курс предлагается при создании поездки, после валюты\n\n"
         "Команды-дублёры: /newtrip /trips /balance /history /setrate /chart /pie"
     )
 
@@ -713,6 +714,17 @@ def create_bot(token: str) -> telebot.TeleBot:
             return
         rate_used, note = resolve_live_rate(trip)
         converted = amount * rate_used
+
+        # Предупреждение ДО записи: эта трата превысит дневную норму?
+        limit_note = ""
+        if (trip[9] or 0) > 0 and trip[7] > 0:
+            spent_before = database.today_spent(trip[0])
+            passed = database.elapsed_days(trip)
+            remaining = max(1, trip[9] - passed)
+            day_norm = trip[7] / remaining
+            limit_note = f"📅 Дневная норма: {day_norm:.2f} {trip[4]}, сегодня уже потрачено {spent_before:.2f}\n"
+            if spent_before + amount > day_norm:
+                limit_note += "⚠️ ВНИМАНИЕ: эта трата превысит дневную норму!\n"
         category_keyboard = types.InlineKeyboardMarkup()
         for start in range(0, len(EXPENSE_CATEGORIES), 2):
             row = telebot.types.InlineKeyboardMarkup()
@@ -733,7 +745,8 @@ def create_bot(token: str) -> telebot.TeleBot:
         bot.send_message(
             chat_id,
             f"{amount:.2f} {trip[4]} ≈ {converted:.2f} {trip[2]}{note}\n\n"
-            "Куда записать?",
+            + limit_note
+            + "Куда записать?",
             reply_markup=category_keyboard,
         )
 
@@ -790,7 +803,10 @@ def create_bot(token: str) -> telebot.TeleBot:
         spent_today = database.today_spent(trip[0])
         note = f"📅 Дневной лимит ≈ {daily_budget:.2f} {trip[4]} (осталось {remaining_days} дн.)"
         if spent_today > daily_budget:
-            note += f"\n⚠️ Сегодня уже потрачено {spent_today:.2f} — вылет за лимит!"
+            note += (
+                f"\n🚨 ПРОЕХАЛИ дневную норму: сегодня израсходовано {spent_today:.2f} "
+                f"при лимите {daily_budget:.2f} {trip[4]}!"
+            )
         elif spent_today:
             note += f"\nСегодня потрачено {spent_today:.2f} {trip[4]}"
         return note
